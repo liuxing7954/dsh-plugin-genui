@@ -1,6 +1,6 @@
 import { Icon, TextInput } from "@getpaseo/plugin/client/react-native";
 import { InlineMarkdown } from "../markdown";
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { formMessage } from "../../shared/core/form";
 import type { Action, Scalar, UiNode, Value } from "../../shared/core/types";
@@ -25,6 +25,7 @@ import {
   stepRange,
 } from "../../shared/logic/fieldLogic";
 import { resolveIconName } from "../../shared/logic/icons";
+import { computeFixedColumnWidths } from "../../shared/logic/tableLayout";
 import {
   finiteNumber,
   formatNumber,
@@ -735,24 +736,36 @@ export function Swatches({ props }: { props: Props }) {
 
 export function EditableTable({ props }: { props: Props }) {
   const { theme, setValue } = useUiRuntime();
+  const [containerWidth, setContainerWidth] = useState(0);
   const binding = isBinding(props.value) ? props.value : null;
   if (!binding) return <ErrorLine message="EditableTable expects a $state binding" />;
   const rows = tableRows(binding.value);
   if (rows === null) return <ErrorLine message="EditableTable state must be a list of objects" />;
   const columns = tableColumns(props.columns, rows);
   const label = optionalText(props.label);
+  const colWidths = useMemo(
+    () => computeFixedColumnWidths(columns.length, 130, containerWidth, 36),
+    [columns.length, containerWidth],
+  );
+  const totalWidth = colWidths.reduce((sum, w) => sum + w, 0) + 36;
 
   return (
     <View style={{ gap: 6 }}>
       <FieldLabel label={label} />
-      <ScrollView horizontal>
+      <ScrollView
+        horizontal
+        onLayout={(e) => {
+          const next = Math.floor(e.nativeEvent.layout.width);
+          if (next > 0 && next !== containerWidth) setContainerWidth(next);
+        }}
+      >
         <View
           style={{
             borderRadius: 8,
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: theme.colors.border,
             overflow: "hidden",
-            minWidth: "100%",
+            ...(columns.length > 0 ? { width: totalWidth } : { minWidth: "100%" }),
           }}
         >
           <View
@@ -763,14 +776,24 @@ export function EditableTable({ props }: { props: Props }) {
               borderBottomColor: theme.colors.border,
             }}
           >
-            {columns.map((col) => (
-              <View key={col.key} style={{ width: 130, paddingHorizontal: 8, paddingVertical: 6 }}>
-                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+            {columns.map((col, cIdx) => (
+              <View
+                key={col.key}
+                style={{
+                  width: colWidths[cIdx] ?? 130,
+                  flexGrow: 0,
+                  flexShrink: 0,
+                  paddingHorizontal: 8,
+                  paddingVertical: 6,
+                  overflow: "hidden",
+                }}
+              >
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600", flexShrink: 1 }}>
                   {col.label}
                 </Text>
               </View>
             ))}
-            <View style={{ width: 36 }} />
+            <View style={{ width: 36, flexShrink: 0 }} />
           </View>
           {rows.map((row, rIdx) => (
             <View
@@ -782,21 +805,25 @@ export function EditableTable({ props }: { props: Props }) {
                 borderTopColor: theme.colors.border,
               }}
             >
-              {columns.map((col) => {
+              {columns.map((col, cIdx) => {
+                const cellWidth = colWidths[cIdx] ?? 130;
                 const cellVal = row[col.key] ?? null;
                 if (col.type === "boolean") {
                   return (
                     <Pressable
                       key={col.key}
                       onPress={() => setValue(binding.name, setCell(rows, rIdx, col.key, !cellVal))}
-                      style={{ width: 130, paddingHorizontal: 8, paddingVertical: 6 }}
+                      style={{ width: cellWidth, flexGrow: 0, flexShrink: 0, paddingHorizontal: 8, paddingVertical: 6 }}
                     >
                       <CheckBox checked={Boolean(cellVal)} />
                     </Pressable>
                   );
                 }
                 return (
-                  <View key={col.key} style={{ width: 130, paddingHorizontal: 6, paddingVertical: 4 }}>
+                  <View
+                    key={col.key}
+                    style={{ width: cellWidth, flexGrow: 0, flexShrink: 0, paddingHorizontal: 6, paddingVertical: 4 }}
+                  >
                     <TextInput
                       defaultValue={cellVal === null ? "" : String(cellVal)}
                       onChangeText={(txt) => {
@@ -823,7 +850,7 @@ export function EditableTable({ props }: { props: Props }) {
               })}
               <Pressable
                 onPress={() => setValue(binding.name, rows.filter((_, i) => i !== rIdx))}
-                style={{ width: 36, alignItems: "center", justifyContent: "center" }}
+                style={{ width: 36, flexShrink: 0, alignItems: "center", justifyContent: "center" }}
               >
                 <Icon name="Trash2" size={13} color={theme.colors.foregroundMuted} />
               </Pressable>

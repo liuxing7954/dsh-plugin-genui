@@ -57,6 +57,9 @@ import {
 import { renderUiTool } from "./server/render-tool";
 import { createWebLookups } from "./server/web/lookups";
 
+/** Reply texts already sent back for repair, so a stale timeline cannot report the same block twice. */
+const repairedReplies = new Set<string>();
+
 const DEFAULT_DEMO_SPEC = `$seats = 10
 $plan = "Pro"
 price = $plan == "Pro" ? 29 : 12
@@ -115,19 +118,23 @@ export default function contribute(server: PluginServerContext) {
   server.on("agent.turn_ended", async (event, { paseo }) => {
     if (event.outcome.kind !== "completed" || event.agent.parentAgentId) return;
     const current = await settings.read();
-    if (current.status === "ready" && !current.values.autoInstructions) return;
+    if (current.status === "ready" && (!current.values.autoInstructions || !current.values.autoRepair)) return;
     const agent = paseo.agents.ref(event.agent.id);
     const page = await agent.timeline.refetch({ direction: "tail", limit: 40 });
     if (page.error) return;
     const items = page.entries.map((entry) => entry.item);
     const lastUser = items.findLastIndex((item) => item.type === "user_message");
     if (lastUser >= 0 && items[lastUser].type === "user_message" && items[lastUser].text.startsWith(REPAIR_MARKER)) return;
-    const reply = items
+    const replies = items
       .slice(lastUser + 1)
       .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []))
-      .join("\n\n");
-    const request = await repairRequest(reply, (req) => loadAgentFile(paseo, event.agent.id, req.path, req));
-    if (request !== null) await agent.send(request);
+      .filter((text) => !repairedReplies.has(text));
+    if (replies.length === 0) return;
+    const request = await repairRequest(replies.join("\n\n"), (req) => loadAgentFile(paseo, event.agent.id, req.path, req));
+    if (request === null) return;
+    for (const text of replies) repairedReplies.add(text);
+    if (repairedReplies.size > 200) repairedReplies.clear();
+    await agent.send(request);
   });
 
   // render_ui only reads files the plugin may already read and adds UI to the chat, so it needs no prompt.

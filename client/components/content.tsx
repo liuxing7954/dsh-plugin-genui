@@ -172,13 +172,14 @@ export function Badge({ props }: { props: Props }) {
         paddingHorizontal: inTable ? 6 : 8,
         paddingVertical: 2,
         borderRadius: 999,
+        maxWidth: inTable ? "100%" : undefined,
         backgroundColor: theme.colors.surface2,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: t === "neutral" ? theme.colors.border : color,
       }}
     >
-      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color }} />
-      <RNText style={{ color, fontSize: 11.5, fontWeight: "500" }}>{label}</RNText>
+      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color, flexShrink: 0 }} />
+      <RNText style={{ color, fontSize: 11.5, fontWeight: "500", flexShrink: 1 }}>{label}</RNText>
     </View>
   );
 }

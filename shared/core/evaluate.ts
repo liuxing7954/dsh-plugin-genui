@@ -121,6 +121,87 @@ function finite(value: number): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+const NUMERIC_TEXT_RE = /^\s*-?\d+(?:\.\d+)?\s*$/;
+
+function coerceSeriesNumbers(
+  value: Value,
+): { ok: true; values: (number | null)[] } | { ok: false; detail: string } {
+  if (!isList(value)) return { ok: false, detail: describe(value) };
+  const out: (number | null)[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
+    if (item === null) {
+      out.push(null);
+    } else if (typeof item === "number") {
+      out.push(finite(item));
+    } else if (typeof item === "string" && NUMERIC_TEXT_RE.test(item)) {
+      const parsed = Number(item);
+      if (Number.isFinite(parsed)) {
+        out.push(parsed);
+      } else {
+        return { ok: false, detail: `a list (item ${i} is ${describe(item)})` };
+      }
+    } else {
+      return { ok: false, detail: `a list (item ${i} is ${describe(item)})` };
+    }
+  }
+  return { ok: true, values: out };
+}
+
+function normalizeChartSeries(
+  value: Value,
+): { ok: true; value: Value } | { ok: false; detail: string } {
+  if (isList(value)) {
+    if (
+      value.length > 0 &&
+      value.every((entry) => isPlainObject(entry) && "name" in entry && typeof entry.name === "string" && "values" in entry)
+    ) {
+      const mapped: Record<string, Value> = {};
+      for (let i = 0; i < value.length; i++) {
+        const entry = value[i] as PlainObject;
+        const seriesName = entry.name as string;
+        const parsed = coerceSeriesNumbers(entry.values);
+        if (!parsed.ok) return { ok: false, detail: `a list (series "${seriesName}" values: ${parsed.detail})` };
+        if (entry.tone !== undefined && entry.tone !== null && typeof entry.tone !== "string") {
+          return { ok: false, detail: `a list (series "${seriesName}" tone is ${describe(entry.tone)})` };
+        }
+        mapped[seriesName] =
+          entry.tone === undefined || entry.tone === null
+            ? parsed.values
+            : { values: parsed.values, tone: entry.tone };
+      }
+      return { ok: true, value: mapped };
+    }
+    const parsed = coerceSeriesNumbers(value);
+    return parsed.ok ? { ok: true, value: parsed.values } : parsed;
+  }
+  if (isPlainObject(value)) {
+    const mapped: Record<string, Value> = {};
+    for (const [name, entry] of Object.entries(value)) {
+      if (isList(entry)) {
+        const parsed = coerceSeriesNumbers(entry);
+        if (!parsed.ok) return { ok: false, detail: `an object (series "${name}": ${parsed.detail})` };
+        mapped[name] = parsed.values;
+      } else if (
+        isPlainObject(entry) &&
+        "values" in entry &&
+        (entry.tone === undefined || entry.tone === null || typeof entry.tone === "string")
+      ) {
+        const parsed = coerceSeriesNumbers(entry.values);
+        if (!parsed.ok) return { ok: false, detail: `an object (series "${name}" values: ${parsed.detail})` };
+        mapped[name] =
+          entry.tone === undefined || entry.tone === null
+            ? { values: parsed.values }
+            : { values: parsed.values, tone: entry.tone };
+      } else {
+        return { ok: false, detail: `an object (series "${name}" is ${describe(entry)})` };
+      }
+    }
+    return { ok: true, value: mapped };
+  }
+  return { ok: false, detail: describe(value) };
+}
+
 function checkString(text: string, pos: Pos): string {
   if (text.length > MAX_STRING_LENGTH) {
     throw new RuntimeError(pos, `text longer than ${MAX_STRING_LENGTH} characters`);
@@ -534,9 +615,9 @@ const Interpreter = defineClass(
           if (isList(value)) return value;
           break;
         case "series": {
-          const isNumbers = (item: Value) => isList(item) && item.every((n) => typeof n === "number" || n === null);
-          if (isNumbers(value) || (isPlainObject(value) && Object.values(value).every(isNumbers))) return value;
-          break;
+          const normalized = normalizeChartSeries(value);
+          if (normalized.ok) return normalized.value;
+          throw new RuntimeError(arg.pos, `${label} needs ${EXPECTED[param.kind]}, got ${normalized.detail}`);
         }
         case "any":
           return value;

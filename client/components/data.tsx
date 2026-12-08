@@ -31,27 +31,62 @@ import {
 import { ErrorLine, RenderNode } from "../node-renderer";
 import { InTableContext, propsKey, toneColor, usePersistedState, useUiRuntime } from "../runtime";
 import { hasOwnNumber } from "../../shared/logic/reply";
+import { computeTableColumnWidths } from "../../shared/logic/tableLayout";
 import { useItemFeedback } from "./feedback";
 
 export function Table({ props }: { props: Props }) {
   const { theme, compact } = useUiRuntime();
-  const columns = list(props.columns).map((col) => {
-    const rec = asRecord(col);
-    return rec ? text(rec.label ?? rec.key) : text(col);
-  });
+  const [containerWidth, setContainerWidth] = useState(0);
+  const colSpecs = useMemo(
+    () =>
+      list(props.columns).map((col) => {
+        const rec = asRecord(col);
+        const label = rec ? text(rec.label ?? rec.key) : text(col);
+        const key = rec ? text(rec.key ?? rec.label) : label;
+        return { key, label };
+      }),
+    [props.columns],
+  );
+  const columns = useMemo(() => colSpecs.map((spec) => spec.label), [colSpecs]);
   const rows = list(props.rows);
   const feedback = useItemFeedback(`table:${propsKey(props.rows)}`, { comments: props.comments === true, editable: false });
 
+  const normalizedRows = useMemo(
+    () =>
+      rows.map((row) => {
+        const rec = asRecord(row);
+        return Array.isArray(row)
+          ? row
+          : rec
+            ? colSpecs.map((spec) => rec[spec.key] ?? rec[spec.label] ?? null)
+            : [row];
+      }),
+    [rows, colSpecs],
+  );
+
+  const colWidths = useMemo(
+    () => computeTableColumnWidths(columns, normalizedRows, containerWidth),
+    [columns, normalizedRows, containerWidth],
+  );
+  const totalWidth = colWidths.reduce((sum, w) => sum + w, 0);
+
   return (
     <InTableContext.Provider value={true}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={!compact}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={!compact}
+        onLayout={(e) => {
+          const next = Math.floor(e.nativeEvent.layout.width);
+          if (next > 0 && next !== containerWidth) setContainerWidth(next);
+        }}
+      >
         <View
           style={{
             borderRadius: 8,
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: theme.colors.border,
             overflow: "hidden",
-            minWidth: "100%",
+            ...(totalWidth > 0 ? { width: totalWidth } : { minWidth: "100%" }),
           }}
         >
           <View
@@ -65,21 +100,22 @@ export function Table({ props }: { props: Props }) {
             {columns.map((col, idx) => (
               <View
                 key={`${col}:${idx}`}
-                style={{ flex: 1, minWidth: 110, paddingHorizontal: 10, paddingVertical: 8 }}
+                style={{
+                  width: colWidths[idx] ?? 110,
+                  flexGrow: 0,
+                  flexShrink: 0,
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                  overflow: "hidden",
+                }}
               >
-                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600", flexShrink: 1 }}>
                   {col}
                 </Text>
               </View>
             ))}
           </View>
-          {rows.map((row, rIdx) => {
-            const rec = asRecord(row);
-            const cells = Array.isArray(row)
-              ? row
-              : rec
-                ? columns.map((c) => rec[c] ?? null)
-                : [row];
+          {normalizedRows.map((cells, rIdx) => {
             const first = isNode(cells[0]) ? "" : text(cells[0]);
             const controls = feedback.controls(rIdx, `row ${rIdx + 1}${first ? ` (${first})` : ""}`, {});
             return (
@@ -96,12 +132,19 @@ export function Table({ props }: { props: Props }) {
                   return (
                     <View
                       key={cIdx}
-                      style={{ flex: 1, minWidth: 110, paddingHorizontal: 10, paddingVertical: 8 }}
+                      style={{
+                        width: colWidths[cIdx] ?? 110,
+                        flexGrow: 0,
+                        flexShrink: 0,
+                        paddingHorizontal: 10,
+                        paddingVertical: 8,
+                        overflow: "hidden",
+                      }}
                     >
                       {isNode(cell) ? (
                         <RenderNode node={cell} />
                       ) : (
-                        <Text selectable style={{ color: theme.colors.foreground, fontSize: 12.5 }}>
+                        <Text selectable style={{ color: theme.colors.foreground, fontSize: 12.5, flexShrink: 1 }}>
                           {text(cell)}
                         </Text>
                       )}
