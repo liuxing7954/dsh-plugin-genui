@@ -1,5 +1,20 @@
-import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+
+export interface RpcDescriptor<TInput = unknown, TOutput = unknown> {
+  readonly name: string;
+  readonly input: z.ZodType<TInput>;
+  readonly output: z.ZodType<TOutput>;
+}
+
+export type RpcDefinition<TInput = unknown, TOutput = unknown> = RpcDescriptor<TInput, TOutput>;
+
+export function defineRpc<I extends z.ZodTypeAny, O extends z.ZodTypeAny>(def: {
+  readonly name: string;
+  readonly input: I;
+  readonly output: O;
+}): RpcDescriptor<z.infer<I>, z.infer<O>> {
+  return def as unknown as RpcDescriptor<z.infer<I>, z.infer<O>>;
+}
 import type { EnvironmentDetailResult } from "./core/environments";
 import {
   MAX_PATH_FILTERS,
@@ -232,6 +247,33 @@ export const appendDemoRpc = defineRpc({
     component: z.string().max(80).optional(),
   }),
   output: z.object({ appended: z.boolean(), name: z.string() }),
+});
+
+export const settingsGetRpc = defineRpc({
+  name: "genui.settings_get",
+  input: z.object({}),
+  output: z.object({
+    autoInstructions: z.boolean(),
+    autoRepair: z.boolean(),
+    webLookups: z.boolean(),
+    extraFolders: z.string(),
+  }),
+});
+
+export const settingsSaveRpc = defineRpc({
+  name: "genui.settings_save",
+  input: z.object({
+    autoInstructions: z.boolean().optional(),
+    autoRepair: z.boolean().optional(),
+    webLookups: z.boolean().optional(),
+    extraFolders: z.string().optional(),
+  }),
+  output: z.object({
+    autoInstructions: z.boolean(),
+    autoRepair: z.boolean(),
+    webLookups: z.boolean(),
+    extraFolders: z.string(),
+  }),
 });
 
 export const genuiBlockDataSchema = z.object({

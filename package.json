@@ -1,10 +1,12 @@
 {
-  "name": "paseo-plugin-genui",
-  "version": "0.3.3",
-  "description": "Paseo plugin: agents answer with charts, diagrams, maps, plans and forms rendered inline in the chat.",
+  "name": "dsh-plugin-genui",
+  "version": "0.4.0",
+  "description": "DSH plugin: agents answer with interactive charts, diagrams, maps, plans, tables, and forms rendered inline in chat.",
   "keywords": [
-    "paseo",
-    "paseo-plugin",
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
     "generative-ui",
     "inline-ui",
     "charts",
@@ -13,38 +15,62 @@
   ],
   "author": "anh-chu",
   "license": "Apache-2.0",
-  "homepage": "https://github.com/anh-chu/paseo-plugin-genui#readme",
+  "type": "module",
+  "main": "./dist/server.js",
+  "icon": "./assets/icon.png",
+  "homepage": "https://github.com/liuxing7954/dsh-plugin-genui#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/anh-chu/paseo-plugin-genui.git"
+    "url": "git+https://github.com/liuxing7954/dsh-plugin-genui.git"
   },
-  "bugs": "https://github.com/anh-chu/paseo-plugin-genui/issues",
+  "bugs": "https://github.com/liuxing7954/dsh-plugin-genui/issues",
+  "exports": {
+    ".": "./dist/server.js",
+    "./client": "./dist/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
   "files": [
-    "paseo-plugin.json",
+    "dist/",
+    "cordis.patch.yml",
+    "gallery/",
+    "assets/",
     "OVERVIEW.md",
     "README.md",
-    "LICENSE",
-    "index.client.ts",
-    "index.client.tsx",
-    "index.server.ts",
-    "index.server.tsx",
-    "client/",
-    "server/",
-    "shared/",
-    "gallery/",
-    "assets/"
+    "LICENSE"
   ],
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": ">=0.2.1-rc.1 <0.3.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.0"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
   "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:server": "node scripts/build.mjs --server",
+    "build:client": "node scripts/build.mjs --client",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "^0.14.0",
-    "@tanstack/react-query": "^5.90.11",
+    "@deepseek-ai/cordis": "^4.1.0",
     "@types/node": "^24.19.2",
     "@types/react": "~19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.89.0",
     "react": "19.1.0",
-    "react-native": "0.81.5",
+    "react-dom": "19.1.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.11",
     "zod": "^4.4.3"

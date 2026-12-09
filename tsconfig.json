@@ -4,7 +4,9 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "lib": [
-      "ES2023"
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
     ],
     "types": [
       "react",
@@ -15,7 +17,19 @@
     "skipLibCheck": true,
     "noEmit": true,
     "esModuleInterop": true,
-    "allowSyntheticDefaultImports": true
+    "allowSyntheticDefaultImports": true,
+    "baseUrl": ".",
+    "paths": {
+      "react-native": [
+        "src/client/compat/rn-web.tsx"
+      ],
+      "@getpaseo/plugin": [
+        "src/client/compat/paseo-shim.tsx"
+      ],
+      "@getpaseo/plugin/*": [
+        "src/client/compat/paseo-shim.tsx"
+      ]
+    }
   },
   "include": [
     "**/*.ts",
@@ -23,6 +37,7 @@
   ],
   "exclude": [
     "node_modules",
+    "dist",
     "gallery",
     "**/*.test.ts",
     "**/*.test.tsx"

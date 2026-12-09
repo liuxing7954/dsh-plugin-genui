@@ -2,7 +2,7 @@ import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { HostBridge } from "../src/dsh/host-bridge";
 import {
   collectLoads,
   compile,
@@ -30,9 +30,7 @@ import {
   setExtraLoadFolders,
 } from "../server/data-source";
 
-type PaseoApi = PluginHandlerContext["paseo"];
-
-describe("paseo-plugin-genui core, instructions, and gallery", () => {
+describe("dsh-plugin-genui core, instructions, and gallery", () => {
   it("compiles every example in the agent instructions cleanly", () => {
     for (const section of [
       UI_REFERENCE,
@@ -233,28 +231,23 @@ describe("paseo-plugin-genui core, instructions, and gallery", () => {
       await symlink(secretWav, path.join(workspace, "report.wav"));
       await symlink(outside, path.join(workspace, "linked-dir"));
 
-      const mockPaseo = {
-        agents: {
-          ref: () => ({
-            current: () => ({ cwd: workspace }),
-            refresh: async () => ({ agent: { cwd: workspace }, project: null }),
-          }),
-        },
-      } as unknown as PaseoApi;
+      const mockBridge: HostBridge = {
+        resolveAgentCwd: async () => workspace,
+      };
 
-      const allowed = await loadAgentFile(mockPaseo, "agent_symlink_test", "allowed.txt", { raw: true });
+      const allowed = await loadAgentFile(mockBridge, "agent_symlink_test", "allowed.txt", { raw: true });
       expect(allowed).toEqual({ ok: true, value: "inside-workspace-line\n" });
 
-      const directSymlink = await loadAgentFile(mockPaseo, "agent_symlink_test", "report.txt", { raw: true });
+      const directSymlink = await loadAgentFile(mockBridge, "agent_symlink_test", "report.txt", { raw: true });
       expect(directSymlink.ok).toBe(false);
 
-      const dirSymlink = await loadAgentFile(mockPaseo, "agent_symlink_test", "linked-dir/secret.txt", { raw: true });
+      const dirSymlink = await loadAgentFile(mockBridge, "agent_symlink_test", "linked-dir/secret.txt", { raw: true });
       expect(dirSymlink.ok).toBe(false);
 
-      const imageSymlink = await loadAgentImage(mockPaseo, "agent_symlink_test", "report.png");
+      const imageSymlink = await loadAgentImage(mockBridge, "agent_symlink_test", "report.png");
       expect(imageSymlink.ok).toBe(false);
 
-      const audioSymlink = await loadAgentAudio(mockPaseo, "agent_symlink_test", "report.wav");
+      const audioSymlink = await loadAgentAudio(mockBridge, "agent_symlink_test", "report.wav");
       expect(audioSymlink.ok).toBe(false);
     } finally {
       await rm(testRoot, { recursive: true, force: true });
@@ -266,17 +259,17 @@ describe("paseo-plugin-genui core, instructions, and gallery", () => {
     try {
       const file = path.join(folder, "notes.txt");
       await writeFile(file, "scratch-line\n", "utf8");
-      const mockPaseo = {
-        agents: { ref: () => ({ current: () => ({ cwd: "/nonexistent-workspace" }), refresh: async () => null }) },
-      } as unknown as PaseoApi;
+      const mockBridge: HostBridge = {
+        resolveAgentCwd: async () => "/nonexistent-workspace",
+      };
       const tilde = `~/${path.basename(folder)}/notes.txt`;
 
-      expect((await loadAgentFile(mockPaseo, "agent_extra_test", file, { raw: true })).ok).toBe(false);
+      expect((await loadAgentFile(mockBridge, "agent_extra_test", file, { raw: true })).ok).toBe(false);
 
       setExtraLoadFolders([`~/${path.basename(folder)}`]);
-      expect(await loadAgentFile(mockPaseo, "agent_extra_test", file, { raw: true })).toEqual({ ok: true, value: "scratch-line\n" });
-      expect(await loadAgentFile(mockPaseo, "agent_extra_test", tilde, { raw: true })).toEqual({ ok: true, value: "scratch-line\n" });
-      expect((await loadAgentFile(mockPaseo, "agent_extra_test", path.join(os.homedir(), ".bashrc"), { raw: true })).ok).toBe(false);
+      expect(await loadAgentFile(mockBridge, "agent_extra_test", file, { raw: true })).toEqual({ ok: true, value: "scratch-line\n" });
+      expect(await loadAgentFile(mockBridge, "agent_extra_test", tilde, { raw: true })).toEqual({ ok: true, value: "scratch-line\n" });
+      expect((await loadAgentFile(mockBridge, "agent_extra_test", path.join(os.homedir(), ".bashrc"), { raw: true })).ok).toBe(false);
     } finally {
       setExtraLoadFolders([]);
       await rm(folder, { recursive: true, force: true });

@@ -1,5 +1,11 @@
-import type { PluginTimelineItem } from "@getpaseo/plugin";
 import { findFences } from "./fallback";
+
+export interface PluginTimelineItem {
+  readonly type: "plugin";
+  readonly kind: string;
+  readonly version: number;
+  readonly data: Record<string, unknown>;
+}
 
 export const GENUI_BLOCK_KIND = "genui-block";
 export const GENUI_TEXT_KIND = "genui-text";

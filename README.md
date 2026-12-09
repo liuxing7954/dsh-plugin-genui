@@ -1,34 +1,32 @@
-# Generative UI for Paseo
+# Generative UI for DSH
 
-**Agents answer with charts, diagrams, maps, plans, and forms rendered inline in the Paseo chat timeline.**
+**Agents answer with charts, diagrams, maps, plans, and forms rendered inline in the DeepSeek Harness (DSH) chat.**
 
-![A Kyoto route on a Map with metrics and reply buttons in Paseo chat](assets/screenshot-map.png)
-
-![A Plan with a comment, a queued choice and the reply pill in Paseo chat](assets/screenshot-chat.png)
-
-![Gen-UI Gallery with 88 components and 176 live examples](assets/screenshot-gallery.png)
-
-![Interactive Playground in Paseo](assets/screenshot-playground.png)
-
-Ported from [ComicBit/bb-plugin-genui](https://github.com/ComicBit/bb-plugin-genui) (Apache-2.0) to Paseo's native timeline transformer, React Native surface, and daemon RPC architecture.
+Migrated to DSH from [anh-chu/paseo-plugin-genui](https://github.com/anh-chu/paseo-plugin-genui) (forked from [ComicBit/bb-plugin-genui](https://github.com/ComicBit/bb-plugin-genui), Apache-2.0) to run natively on DSH (`>=0.2.1-rc.1 <0.3.0`) with zero host modifications via Cordis bundle patching, Lazy-CJS web client injection, and owner-authenticated HTTP RPCs.
 
 ## Install
 
-```bash
-paseo plugin add git:anh-chu/paseo-plugin-genui
-```
-
-Or from npm:
+Install directly into your DSH profile:
 
 ```bash
-paseo plugin add npm:paseo-plugin-genui
+dsh plugin --profile web add liuxing7954/dsh-plugin-genui
 ```
 
-Requires Paseo 0.14.0 or later.
+Or from a local checkout:
+
+```bash
+dsh plugin --profile web add /path/to/dsh-plugin-genui
+```
+
+Then start DSH normally:
+
+```bash
+dsh --profile web
+```
 
 ## What an answer looks like
 
-The agent writes a UI spec as a ```ui block in its reply, after a plain answer sentence. If a block fails, the plugin asks the agent once to fix it. Agents can also pass a spec and a one-sentence answer to the optional `render_ui` tool, which checks the spec first and adds the card only when it renders; the plugin shows the answer as text above the card. Agents used UI far more often with blocks than with the tool, so blocks are the default.
+The agent writes a UI spec as a ```ui block in its reply, after a plain answer sentence. If a block fails, the plugin asks the agent once to fix it. Agents can also pass a spec and a one-sentence answer to the optional `render_ui` tool, which validates the spec first and displays the card inline in the tool view.
 
 A spec looks like this:
 
@@ -45,11 +43,11 @@ Card("Estimate", [
 ```
 ~~~
 
-Paseo renders a card with a plan switch, a seat slider, and a live total. Moving the slider recomputes the total in place without another model call. Clicking the button sends your choice back to the agent.
+DSH renders a live card with interactive controls. Moving sliders or toggling choices recomputes derived expressions in the browser without another model call. Clicking action buttons queues or sends your reply back to the session.
 
 ## Replies you build
 
-Cards can collect a reply before anything is sent. A button with `Queue(text)` adds its text to your reply instead of sending it. `comments: true` adds a Comment action to each item of a Plan, Steps, List, Table, Findings, Decision or OptionCards, and `editable: true` lets you rewrite an item's text. `Other()` opens a box for anything the agent did not offer. A pill in the composer shows what is queued; the next Send, or Send now in the pill, sends it all as one message.
+Cards can collect a reply before anything is sent. A button with `Queue(text)` adds its text to your reply instead of sending it. `comments: true` adds a Comment action to each item of a `Plan`, `Steps`, `List`, `Table`, `Findings`, `Decision`, or `OptionCards`, and `editable: true` lets you rewrite an item's text. `Other()` opens a box for free-form input. A docked queue panel above the composer shows queued parts where you can remove items, send them together, or clear them.
 
 ## Components (88 across 10 groups)
 
@@ -68,19 +66,23 @@ Cards can collect a reply before anything is sent. A button with `Queue(text)` a
 
 ## Slash commands & surfaces
 
-- `/genui [prompt]` — Teach an existing agent the Generative UI component language.
-- `/genui-demo [ComponentName]` — Insert a live interactive Gen-UI block into the current chat (e.g. `/genui-demo Decision` or `/genui-demo Map`).
-- `/genui-gallery` — Open the **Gen-UI Gallery** screen (176 examples across all 88 components, plus a live spec Playground).
+- `/genui [prompt]` — Send Generative UI formatting instructions (with optional prompt) to the active session.
+- `/genui-demo [ComponentName]` — Render a live interactive Gen-UI gallery example directly in chat (for example `/genui-demo Decision`).
+- `/genui-gallery` — Open the **Gen-UI Gallery** panel (also accessible from the left sidebar) to browse examples and test specs in the Playground.
+- **Plugins -> dsh-plugin-genui** — Configure automatic instructions, auto-repair, web lookups, and extra readable folders (`$DSH_HOME/genui/settings.json`).
 
-## Develop
+## Architecture & Development
 
 ```bash
-npm install
-npm run typecheck && npm test
-paseo plugin install .
-paseo plugin reload genui
+pnpm install
+npm run typecheck
+npm test
+npm run build
 ```
+
+- `src/dsh/server.ts` -> bundled to `dist/server.js` (Cordis host plugin: `shellEnv` for `$DSH_THREAD_STORAGE`, `systemPrompt`, `render_ui` tool, `turn/end` auto-repair, slash commands, and owner-authenticated `POST /genui/api`).
+- `src/dsh/client.tsx` + `src/client/compat/*` -> bundled to `dist/client.js` (Lazy-CJS module for DSH Web UI slots and Web DOM compatibility layer preserving upstream `shared/` and `client/components/*`).
 
 ## License
 
-[Apache-2.0](LICENSE). Original DSL, component catalog, and gallery examples by [ComicBit](https://github.com/ComicBit/bb-plugin-genui). Excalifont is under the SIL Open Font License (`assets/fonts/Excalifont-OFL.txt`).
+[Apache-2.0](LICENSE). Upstream Paseo port by [anh-chu](https://github.com/anh-chu/paseo-plugin-genui); original DSL, component catalog, and gallery examples by [ComicBit](https://github.com/ComicBit/bb-plugin-genui). Excalifont is under the SIL Open Font License (`assets/fonts/Excalifont-OFL.txt`).

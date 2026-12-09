@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
+import path from "node:path";
 import { promisify } from "node:util";
-import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { HostBridge, HostWorkspaceInfo } from "../src/dsh/host-bridge";
 import type {
   EnvironmentDetail,
   EnvironmentDetailResult,
@@ -33,8 +34,6 @@ import {
 } from "../shared/core/project";
 import { lastMessage } from "../shared/core/thread-activity";
 import { resolveAgentCwd } from "./data-source";
-
-type PaseoApi = PluginHandlerContext["paseo"];
 
 const execFileAsync = promisify(execFile);
 
@@ -441,7 +440,7 @@ function demoEnvironments(): EnvironmentsResult {
 }
 
 export async function readProjectChanges(
-  paseo: PaseoApi,
+  bridge: HostBridge,
   agentId: string,
   rawTarget: string | null,
   rawPaths: readonly string[] | null,
@@ -455,7 +454,7 @@ export async function readProjectChanges(
 
   if (isSyntheticGalleryAgent(agentId)) return demoChanges(target, filter);
 
-  const cwd = await resolveAgentCwd(paseo, agentId);
+  const cwd = await resolveAgentCwd(bridge, agentId);
   if (!cwd) return demoChanges(target, filter);
 
   const gitInfo = await detectGitBranches(cwd);
@@ -578,19 +577,19 @@ function parseUnifiedPatches(rawDiff: string): FilePatch[] {
 }
 
 export async function readProjectPatches(
-  paseo: PaseoApi,
+  bridge: HostBridge,
   agentId: string,
   rawTarget: string | null,
   paths: readonly string[],
 ): Promise<PatchesResult> {
-  const changes = await readProjectChanges(paseo, agentId, rawTarget, paths);
+  const changes = await readProjectChanges(bridge, agentId, rawTarget, paths);
   if (!changes.ok) return changes;
   return { ok: true, patches: changes.patches };
 }
 
-export async function readProjectCommits(paseo: PaseoApi, agentId: string): Promise<CommitsResult> {
+export async function readProjectCommits(bridge: HostBridge, agentId: string): Promise<CommitsResult> {
   if (isSyntheticGalleryAgent(agentId)) return demoCommits();
-  const cwd = await resolveAgentCwd(paseo, agentId);
+  const cwd = await resolveAgentCwd(bridge, agentId);
   if (!cwd) return demoCommits();
 
   const gitInfo = await detectGitBranches(cwd);
@@ -642,9 +641,9 @@ export async function readProjectCommits(paseo: PaseoApi, agentId: string): Prom
   };
 }
 
-export async function readProjectPullRequest(paseo: PaseoApi, agentId: string): Promise<PullRequestResult> {
+export async function readProjectPullRequest(bridge: HostBridge, agentId: string): Promise<PullRequestResult> {
   if (isSyntheticGalleryAgent(agentId)) return demoPullRequest();
-  const cwd = await resolveAgentCwd(paseo, agentId);
+  const cwd = await resolveAgentCwd(bridge, agentId);
   if (!cwd) return demoPullRequest();
 
   const gitInfo = await detectGitBranches(cwd);
@@ -749,43 +748,28 @@ export async function readProjectPullRequest(paseo: PaseoApi, agentId: string): 
 }
 
 function mapAgentStatus(status: string): ThreadDisplayStatus {
-  if (status === "running") return "active";
-  if (status === "initializing") return "starting";
-  if (status === "error") return "error";
+  if (status === "running" || status === "active" || status === "streaming") return "active";
+  if (status === "initializing" || status === "starting") return "starting";
+  if (status === "error" || status === "failed") return "error";
   return "idle";
 }
 
-function parentAgentOf(agent: { runtimeInfo?: unknown; labels?: Record<string, string> }): string | null {
-  if (agent.labels && typeof agent.labels.parentAgentId === "string") {
-    return agent.labels.parentAgentId;
-  }
-  const rt = agent.runtimeInfo;
-  if (typeof rt === "object" && rt !== null && "parentAgentId" in rt) {
-    const val = (rt as { parentAgentId?: unknown }).parentAgentId;
-    if (typeof val === "string") return val;
-  }
-  return null;
-}
-
 export async function readProjectThreads(
-  paseo: PaseoApi,
+  bridge: HostBridge,
   agentId: string,
   ids: readonly string[] | null,
 ): Promise<ThreadsResult> {
   if (isSyntheticGalleryAgent(agentId)) return demoThreads(ids);
   try {
-    const { entries } = await paseo.agents.list();
-    const byId = new Map(entries.map((entry) => [entry.agent.id, entry.agent]));
+    const entries = bridge.listAgents ? await bridge.listAgents() : [];
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
     const own = byId.get(agentId) ?? null;
     const targetAgents =
       ids === null
-        ? entries
-            .map((e) => e.agent)
-            .filter((a) => {
-              const p = parentAgentOf(a);
-              if (p === agentId) return true;
-              return own !== null && a.workspaceId === own.workspaceId && a.id !== agentId;
-            })
+        ? entries.filter((a) => {
+            if (a.parentId === agentId) return true;
+            return own !== null && own.workspaceId !== null && a.workspaceId === own.workspaceId && a.id !== agentId;
+          })
         : ids.map((id) => byId.get(id) ?? null);
 
     const threads: (ThreadInfo | MissingThread)[] = await Promise.all(
@@ -795,29 +779,23 @@ export async function readProjectThreads(
         }
         let latestText: string | null = null;
         try {
-          const tl = await paseo.agents.ref(agent.id).timeline.refetch({ limit: 10 });
-          for (let i = tl.entries.length - 1; i >= 0; i--) {
-            const entry = tl.entries[i];
-            if (entry && entry.item.type === "assistant_message") {
-              latestText = entry.item.text;
-              break;
-            }
-          }
+          latestText = bridge.readLastAssistantText
+            ? await bridge.readLastAssistantText(agent.id)
+            : null;
         } catch {
-          // Ignore timeline fetch error
+          // Ignore session read error
         }
-        const requiresAttention = Boolean(agent.requiresAttention);
         return {
           found: true as const,
           id: agent.id,
-          title: agent.title?.trim() || `Agent ${agent.id.slice(0, 8)}`,
+          title: agent.title?.trim() || `Session ${agent.id.slice(0, 8)}`,
           status: mapAgentStatus(agent.status),
-          needsInput: requiresAttention && agent.attentionReason === "permission",
-          archived: Boolean(agent.archivedAt),
+          needsInput: agent.needsInput,
+          archived: agent.archived,
           provider: { id: agent.provider, name: agent.provider, logoUrl: null },
           model: agent.model ?? null,
-          reasoning: agent.thinkingOptionId ?? null,
-          updatedAt: Date.parse(agent.updatedAt) || Date.now(),
+          reasoning: agent.reasoning ?? null,
+          updatedAt: agent.updatedAt || Date.now(),
           lastMessage: lastMessage(latestText),
           pending: null,
           runningWorkers: 0,
@@ -837,40 +815,98 @@ export async function readProjectThreads(
   }
 }
 
+async function discoverGitWorktrees(cwd: string): Promise<HostWorkspaceInfo[]> {
+  const res = await runGit(cwd, ["worktree", "list", "--porcelain"]);
+  if (!res.ok || !res.stdout.trim()) return [];
+  const blocks = res.stdout.trim().split(/\n\s*\n/);
+  const list: HostWorkspaceInfo[] = [];
+  let mainId = cwd;
+  for (let i = 0; i < blocks.length; i++) {
+    const lines = blocks[i]!.split("\n");
+    const wtLine = lines.find((line) => line.startsWith("worktree "));
+    if (!wtLine) continue;
+    const dir = wtLine.slice("worktree ".length).trim();
+    if (!dir) continue;
+    if (i === 0) mainId = dir;
+    list.push({
+      id: dir,
+      title: path.basename(dir) || dir,
+      workspaceDirectory: dir,
+      projectId: mainId,
+      workspaceKind: i === 0 ? "checkout" : "worktree",
+      projectKind: "git",
+      archivingAt: null,
+    });
+  }
+  return list;
+}
+
+async function resolveWorkspacesForAgent(
+  bridge: HostBridge,
+  agentId: string,
+): Promise<{ entries: readonly HostWorkspaceInfo[]; cwd: string | null }> {
+  const [hostWorkspaces, cwd] = await Promise.all([
+    bridge.listWorkspaces ? bridge.listWorkspaces() : Promise.resolve([]),
+    resolveAgentCwd(bridge, agentId),
+  ]);
+  if (hostWorkspaces.length > 0) {
+    return { entries: hostWorkspaces, cwd };
+  }
+  if (!cwd) return { entries: [], cwd: null };
+  const worktrees = await discoverGitWorktrees(cwd);
+  if (worktrees.length > 0) {
+    return { entries: worktrees, cwd };
+  }
+  return {
+    entries: [
+      {
+        id: cwd,
+        title: path.basename(cwd) || cwd,
+        workspaceDirectory: cwd,
+        projectId: cwd,
+        workspaceKind: "local",
+        projectKind: "local",
+        archivingAt: null,
+      },
+    ],
+    cwd,
+  };
+}
+
 export async function readProjectEnvironments(
-  paseo: PaseoApi,
+  bridge: HostBridge,
   agentId: string,
   withDetails: boolean,
 ): Promise<EnvironmentsResult> {
   if (isSyntheticGalleryAgent(agentId)) return demoEnvironments();
   try {
-    const [workspacesRes, agentsRes] = await Promise.all([
-      paseo.workspaces.list(),
-      paseo.agents.list(),
+    const [{ entries: workspaceList, cwd }, agentsList] = await Promise.all([
+      resolveWorkspacesForAgent(bridge, agentId),
+      bridge.listAgents ? bridge.listAgents() : Promise.resolve([]),
     ]);
-    const ownAgent = agentsRes.entries.find((e) => e.agent.id === agentId)?.agent ?? null;
+    const ownAgent = agentsList.find((a) => a.id === agentId) ?? null;
     const ownWorkspace =
-      workspacesRes.entries.find((w) => w.id === ownAgent?.workspaceId) ??
-      workspacesRes.entries[0] ??
+      workspaceList.find((w) => w.id === ownAgent?.workspaceId || w.workspaceDirectory === (ownAgent?.cwd ?? cwd)) ??
+      workspaceList[0] ??
       null;
     if (!ownWorkspace) return demoEnvironments();
 
-    const projectWorkspaces = workspacesRes.entries.filter(
+    const projectWorkspaces = workspaceList.filter(
       (w) => w.projectId === ownWorkspace.projectId,
     );
     const environments: EnvironmentInfo[] = await Promise.all(
       projectWorkspaces.map(async (ws): Promise<EnvironmentInfo> => {
-        const wsAgents = agentsRes.entries
-          .map((e) => e.agent)
-          .filter((a) => a.workspaceId === ws.id);
+        const wsAgents = agentsList.filter(
+          (a) => a.workspaceId === ws.id || (ws.workspaceDirectory !== null && a.cwd === ws.workspaceDirectory),
+        );
         const threads: EnvironmentThread[] = wsAgents.slice(0, 5).map((a) => ({
           id: a.id,
-          title: a.title?.trim() || `Agent ${a.id.slice(0, 8)}`,
+          title: a.title?.trim() || `Session ${a.id.slice(0, 8)}`,
           status: mapAgentStatus(a.status),
-          needsInput: Boolean(a.requiresAttention) && a.attentionReason === "permission",
-          archived: Boolean(a.archivedAt),
-          subthread: parentAgentOf(a) !== null,
-          activeAt: Date.parse(a.updatedAt) || Date.now(),
+          needsInput: a.needsInput,
+          archived: a.archived,
+          subthread: a.parentId !== null,
+          activeAt: a.updatedAt || Date.now(),
         }));
         const live = threads.filter((t) => !t.archived);
         const dir = ws.workspaceDirectory;
@@ -973,7 +1009,7 @@ async function readWorkspaceDetail(
 }
 
 export async function readProjectEnvironment(
-  paseo: PaseoApi,
+  bridge: HostBridge,
   agentId: string,
   environmentId: string,
 ): Promise<EnvironmentDetailResult> {
@@ -984,21 +1020,21 @@ export async function readProjectEnvironment(
       if (match?.detail) return match.detail;
     }
   }
-  const workspaces = await paseo.workspaces.list();
-  const ws = workspaces.entries.find((w) => w.id === environmentId);
+  const { entries } = await resolveWorkspacesForAgent(bridge, agentId);
+  const ws = entries.find((w) => w.id === environmentId);
   if (!ws) return { ok: false, reason: "not-found", message: "Workspace not found" };
   return readWorkspaceDetail(ws.id, ws.workspaceDirectory);
 }
 
 export function createProjectReader(
-  paseo: PaseoApi,
+  bridge: HostBridge,
   agentId: string,
 ): (request: ProjectRequest) => Promise<ProjectResult> {
   return (request) => {
     switch (request.kind) {
       case "changes":
         return readProjectChanges(
-          paseo,
+          bridge,
           agentId,
           request.target.kind === "commit"
             ? request.target.sha
@@ -1008,13 +1044,13 @@ export function createProjectReader(
           request.paths,
         );
       case "commits":
-        return readProjectCommits(paseo, agentId);
+        return readProjectCommits(bridge, agentId);
       case "pullRequest":
-        return readProjectPullRequest(paseo, agentId);
+        return readProjectPullRequest(bridge, agentId);
       case "threads":
-        return readProjectThreads(paseo, agentId, request.ids);
+        return readProjectThreads(bridge, agentId, request.ids);
       case "environments":
-        return readProjectEnvironments(paseo, agentId, true);
+        return readProjectEnvironments(bridge, agentId, true);
     }
   };
 }

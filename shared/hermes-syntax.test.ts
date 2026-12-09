@@ -34,7 +34,7 @@ describe("Hermes compatibility", () => {
     const files = [
       ...sourceFiles(path.join(root, "client")),
       ...sourceFiles(path.join(root, "shared")),
-      path.join(root, "index.client.tsx"),
+      path.join(root, "src/dsh/client.tsx"),
     ];
     expect(files.flatMap(classesIn)).toEqual([]);
   }, 30_000); // Parsing every file takes ~5 s under a full parallel run, past vitest's 5 s default.

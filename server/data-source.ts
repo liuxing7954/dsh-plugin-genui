@@ -3,18 +3,24 @@ import { mkdir, open, readdir, readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { HostBridge } from "../src/dsh/host-bridge";
 import { collectLoads, compile, parseDataFile, type LoadedData } from "../shared/core";
 import { COMPONENTS, componentSignature, type ComponentName } from "../shared/core/catalog";
-
-type PaseoApi = PluginHandlerContext["paseo"];
 
 export const MAX_DATA_BYTES = 2 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 
+const DSH_STORAGE_PREFIX = "$DSH_THREAD_STORAGE/";
 const BB_STORAGE_PREFIX = "$BB_THREAD_STORAGE/";
 const PASEO_STORAGE_PREFIX = "$PASEO_THREAD_STORAGE/";
+
+function stripStoragePrefix(requested: string): string | null {
+  for (const prefix of [DSH_STORAGE_PREFIX, BB_STORAGE_PREFIX, PASEO_STORAGE_PREFIX]) {
+    if (requested.startsWith(prefix)) return requested.slice(prefix.length);
+  }
+  return null;
+}
 
 const IMAGE_TYPES: Readonly<Record<string, string>> = {
   png: "image/png",
@@ -50,7 +56,7 @@ type FileContent =
 type FileReader = (requested: string, maxBytes: number) => Promise<FileContent>;
 
 const AGENT_REFUSAL =
-  "only files in this agent's workspace, its thread storage, /tmp or a folder added in Generative UI settings can be loaded; copy the file to $BB_THREAD_STORAGE to show it";
+  "only files in this agent's workspace, its thread storage, /tmp or a folder added in Generative UI settings can be loaded; copy the file to $DSH_THREAD_STORAGE to show it";
 
 let extraRoots: readonly string[] = [];
 
@@ -75,26 +81,21 @@ function contains(root: string, target: string): boolean {
 
 export function agentStorageDir(agentId: string): string {
   const safeId = agentId.replace(/[^A-Za-z0-9._-]/g, "_");
-  return path.join("/tmp/opencode/genui-storage", safeId);
+  return path.join("/tmp/dsh-genui-storage", safeId);
 }
 
 const cwdCache = new Map<string, { at: number; cwd: string | null }>();
 const CWD_CACHE_MS = 60_000;
 
-export async function resolveAgentCwd(paseo: PaseoApi, agentId: string): Promise<string | null> {
+export async function resolveAgentCwd(bridge: HostBridge, agentId: string): Promise<string | null> {
   const cached = cwdCache.get(agentId);
   if (cached !== undefined && Date.now() - cached.at < CWD_CACHE_MS) return cached.cwd;
   try {
-    const handle = paseo.agents.ref(agentId);
-    const current = handle.current();
-    if (current?.cwd) {
-      cwdCache.set(agentId, { at: Date.now(), cwd: current.cwd });
-      return current.cwd;
+    const cwd = await bridge.resolveAgentCwd(agentId);
+    if (cwd) {
+      cwdCache.set(agentId, { at: Date.now(), cwd });
     }
-    const refreshed = await handle.refresh();
-    const cwd = refreshed?.agent.cwd ?? null;
-    cwdCache.set(agentId, { at: Date.now(), cwd });
-    return cwd;
+    return cwd ?? null;
   } catch {
     return null;
   }
@@ -185,25 +186,22 @@ function tempAttempts(target: string): Attempt[] {
 }
 
 async function readAgentFile(
-  paseo: PaseoApi,
+  bridge: HostBridge,
   agentId: string,
   requested: string,
   maxBytes: number,
 ): Promise<FileContent> {
   const storageRoot = agentStorageDir(agentId);
   await mkdir(storageRoot, { recursive: true }).catch(() => undefined);
-  const workspaceCwd = await resolveAgentCwd(paseo, agentId);
+  const workspaceCwd = await resolveAgentCwd(bridge, agentId);
 
   const inside = (root: string | null, target: string): Attempt[] =>
     root !== null && contains(root, target) ? [{ root, target }] : [];
 
   let attempts: Attempt[];
-  if (requested.startsWith(BB_STORAGE_PREFIX)) {
-    const rel = requested.slice(BB_STORAGE_PREFIX.length);
-    attempts = inside(storageRoot, path.resolve(storageRoot, rel));
-  } else if (requested.startsWith(PASEO_STORAGE_PREFIX)) {
-    const rel = requested.slice(PASEO_STORAGE_PREFIX.length);
-    attempts = inside(storageRoot, path.resolve(storageRoot, rel));
+  const storageRel = stripStoragePrefix(requested);
+  if (storageRel !== null) {
+    attempts = inside(storageRoot, path.resolve(storageRoot, storageRel));
   } else if (path.isAbsolute(expandHome(requested))) {
     const target = path.resolve(expandHome(requested));
     attempts = [...inside(storageRoot, target), ...inside(workspaceCwd, target)].slice(0, 1);
@@ -257,21 +255,21 @@ async function loadMediaWith(
 }
 
 export function loadAgentFile(
-  paseo: PaseoApi,
+  bridge: HostBridge,
   agentId: string,
   requested: string,
   { raw = false }: { raw?: boolean } = {},
 ): Promise<LoadedData> {
-  return loadWith((target, maxBytes) => readAgentFile(paseo, agentId, target, maxBytes), requested, raw);
+  return loadWith((target, maxBytes) => readAgentFile(bridge, agentId, target, maxBytes), requested, raw);
 }
 
 export function loadAgentImage(
-  paseo: PaseoApi,
+  bridge: HostBridge,
   agentId: string,
   requested: string,
 ): Promise<LoadedImage> {
   return loadMediaWith(
-    (target, maxBytes) => readAgentFile(paseo, agentId, target, maxBytes),
+    (target, maxBytes) => readAgentFile(bridge, agentId, target, maxBytes),
     requested,
     IMAGE_TYPES,
     MAX_IMAGE_BYTES,
@@ -280,12 +278,12 @@ export function loadAgentImage(
 }
 
 export function loadAgentAudio(
-  paseo: PaseoApi,
+  bridge: HostBridge,
   agentId: string,
   requested: string,
 ): Promise<LoadedImage> {
   return loadMediaWith(
-    (target, maxBytes) => readAgentFile(paseo, agentId, target, maxBytes),
+    (target, maxBytes) => readAgentFile(bridge, agentId, target, maxBytes),
     requested,
     AUDIO_TYPES,
     MAX_AUDIO_BYTES,
@@ -308,18 +306,19 @@ function resolvePluginRoot(): string {
 
   try {
     if (typeof import.meta.url === "string" && import.meta.url.startsWith("file:")) {
-      const here = path.dirname(fileURLToPath(import.meta.url));
-      const candidate =
-        path.basename(here) === "server" || path.basename(here) === "dist"
-          ? path.dirname(here)
-          : here;
-      if (hasGallery(candidate)) {
-        cachedPluginRoot = candidate;
-        return candidate;
+      let cur = path.dirname(fileURLToPath(import.meta.url));
+      for (let i = 0; i < 4; i++) {
+        if (hasGallery(cur)) {
+          cachedPluginRoot = cur;
+          return cur;
+        }
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
       }
     }
   } catch {
-    // Compiled server bundle has no file:// import.meta.url
+    // Ignore import.meta.url lookup failure
   }
 
   if (hasGallery(process.cwd())) {
@@ -327,44 +326,26 @@ function resolvePluginRoot(): string {
     return cachedPluginRoot;
   }
 
-  const paseoHome = process.env.PASEO_HOME || path.join(os.homedir(), ".paseo");
-  try {
-    const raw = readFileSync(path.join(paseoHome, "config.json"), "utf8");
-    const cfg = JSON.parse(raw) as { plugins?: Record<string, { path?: string }> };
-    for (const entry of Object.values(cfg.plugins ?? {})) {
-      if (typeof entry?.path === "string" && hasGallery(entry.path)) {
-        cachedPluginRoot = entry.path;
-        return entry.path;
-      }
-    }
-  } catch {
-    // Ignore config read failure
-  }
-
-  try {
-    const pluginsDir = path.join(paseoHome, "plugins");
-    for (const idDir of readdirSync(pluginsDir)) {
-      const idPath = path.join(pluginsDir, idDir);
-      for (const revDir of readdirSync(idPath)) {
-        const checkout = path.join(idPath, revDir, "checkout");
-        if (hasGallery(checkout)) {
-          cachedPluginRoot = checkout;
-          return checkout;
+  const dshHome = process.env.DSH_HOME?.trim() || path.join(os.homedir(), ".dsh");
+  const candidateRoots = [path.join(dshHome, "profiles"), path.join(dshHome, "plugins")];
+  for (const base of candidateRoots) {
+    try {
+      if (!existsSync(base)) continue;
+      for (const entry of readdirSync(base)) {
+        const entryDir = path.join(base, entry);
+        if (hasGallery(entryDir)) {
+          cachedPluginRoot = entryDir;
+          return entryDir;
         }
-        const nm = path.join(idPath, revDir, "node_modules");
-        if (existsSync(nm)) {
-          for (const pkg of readdirSync(nm)) {
-            const pkgPath = path.join(nm, pkg);
-            if (hasGallery(pkgPath)) {
-              cachedPluginRoot = pkgPath;
-              return pkgPath;
-            }
-          }
+        const directPkg = path.join(entryDir, "node_modules", "dsh-plugin-genui");
+        if (hasGallery(directPkg)) {
+          cachedPluginRoot = directPkg;
+          return directPkg;
         }
       }
+    } catch {
+      // Ignore scan failure
     }
-  } catch {
-    // Ignore scan failure
   }
 
   return process.cwd();
@@ -405,9 +386,8 @@ export async function readGallerySpec(name: string): Promise<string> {
 
 async function readGalleryFile(requested: string, maxBytes: number): Promise<FileContent> {
   const root = galleryDir();
-  const clean = requested.startsWith(BB_STORAGE_PREFIX)
-    ? requested.slice(BB_STORAGE_PREFIX.length)
-    : requested;
+  const stripped = stripStoragePrefix(requested);
+  const clean = stripped ?? requested;
   const target = path.resolve(root, clean);
   if (path.isAbsolute(clean) || !contains(root, target)) {
     return { ok: false, error: GALLERY_REFUSAL };

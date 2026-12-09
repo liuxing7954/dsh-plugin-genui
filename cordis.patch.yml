@@ -1,0 +1,8 @@
+- insert:
+    - id: genui
+      name: 'dsh-plugin-genui'
+      config:
+        autoInstructions: true
+        autoRepair: true
+        webLookups: true
+        extraFolders: ''
