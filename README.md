@@ -4,6 +4,21 @@
 
 本插件从 [anh-chu/paseo-plugin-genui](https://github.com/anh-chu/paseo-plugin-genui) 迁移而来（上游 fork 自 [ComicBit/bb-plugin-genui](https://github.com/ComicBit/bb-plugin-genui)，Apache-2.0），面向 DSH `>=0.2.1-rc.1 <0.3.0` 原生运行。对宿主零侵入：通过 Cordis bundle 补丁、Lazy-CJS Web 客户端注入和 owner 鉴权的 HTTP RPC 接入，不改 DSH 源码。
 
+## 效果预览
+
+以下截图来自 DSH 真实运行界面：对话卡片、暗色主题、中文地图与实时演练场。
+
+<table>
+  <tr>
+    <td width="50%"><img src="https://raw.githubusercontent.com/liuxing7954/dsh-plugin-genui/main/assets/screenshot-chat.png" alt="对话内交互卡片与待发送队列" width="100%"></td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/liuxing7954/dsh-plugin-genui/main/assets/screenshot-gallery-dark.png" alt="暗黑模式与实时可编辑表格" width="100%"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="https://raw.githubusercontent.com/liuxing7954/dsh-plugin-genui/main/assets/screenshot-map.png" alt="内嵌中文底图与路线标点" width="100%"></td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/liuxing7954/dsh-plugin-genui/main/assets/screenshot-playground.png" alt="演练场实时编辑与即时重算" width="100%"></td>
+  </tr>
+</table>
+
 ## 安装与启动
 
 已发布到 npm，包名 [@liuxing7954/dsh-plugin-genui](https://www.npmjs.com/package/@liuxing7954/dsh-plugin-genui)：
@@ -78,6 +93,8 @@ Card("Estimate", [
 - `/genui-demo [组件名]`：在对话里直接渲染一个可交互的组件示例，例如 `/genui-demo Decision`。
 - `/genui-gallery`：打开 **Gen-UI 组件画廊**（左侧边栏也有入口），可浏览全部示例，并在演练场里调试 spec。
 - **Plugins -> @liuxing7954/dsh-plugin-genui**：配置自动注入指令、自动修复、联网检索和额外可读目录，配置写入 `$DSH_HOME/genui/settings.json`。
+
+![Gen-UI 组件画廊：88 个组件、10 个中文分组](https://raw.githubusercontent.com/liuxing7954/dsh-plugin-genui/main/assets/screenshot-gallery-light.png)
 
 ## 开发与架构
 
