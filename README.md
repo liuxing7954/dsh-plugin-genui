@@ -1,34 +1,40 @@
-# Generative UI for DSH
+# DSH 生成式 UI 插件
 
-**Agents answer with charts, diagrams, maps, plans, and forms rendered inline in the DeepSeek Harness (DSH) chat.**
+**智能体直接在 DeepSeek Harness（DSH）对话里画出图表、表格、地图、计划和表单。**
 
-Migrated to DSH from [anh-chu/paseo-plugin-genui](https://github.com/anh-chu/paseo-plugin-genui) (forked from [ComicBit/bb-plugin-genui](https://github.com/ComicBit/bb-plugin-genui), Apache-2.0) to run natively on DSH (`>=0.2.1-rc.1 <0.3.0`) with zero host modifications via Cordis bundle patching, Lazy-CJS web client injection, and owner-authenticated HTTP RPCs.
+本插件从 [anh-chu/paseo-plugin-genui](https://github.com/anh-chu/paseo-plugin-genui) 迁移而来（上游 fork 自 [ComicBit/bb-plugin-genui](https://github.com/ComicBit/bb-plugin-genui)，Apache-2.0），面向 DSH `>=0.2.1-rc.1 <0.3.0` 原生运行。对宿主零侵入：通过 Cordis bundle 补丁、Lazy-CJS Web 客户端注入和 owner 鉴权的 HTTP RPC 接入，不改 DSH 源码。
 
-## Install
+## 安装与启动
 
-Install directly into your DSH profile:
+已发布到 npm，包名 [@liuxing7954/dsh-plugin-genui](https://www.npmjs.com/package/@liuxing7954/dsh-plugin-genui)：
+
+```bash
+dsh plugin --profile web add @liuxing7954/dsh-plugin-genui
+```
+
+也可以直接写 GitHub 仓库短名，DSH 会从仓库拉取：
 
 ```bash
 dsh plugin --profile web add liuxing7954/dsh-plugin-genui
 ```
 
-Or from a local checkout:
+或者从本地目录安装：
 
 ```bash
 dsh plugin --profile web add /path/to/dsh-plugin-genui
 ```
 
-Then start DSH normally:
+装好后照常启动：
 
 ```bash
 dsh --profile web
 ```
 
-## What an answer looks like
+## 使用效果
 
-The agent writes a UI spec as a ```ui block in its reply, after a plain answer sentence. If a block fails, the plugin asks the agent once to fix it. Agents can also pass a spec and a one-sentence answer to the optional `render_ui` tool, which validates the spec first and displays the card inline in the tool view.
+智能体在回复里先写一句结论，再跟一个 ```ui 代码块描述界面。DSH 会把它渲染成可交互卡片：拖动滑块、切换选项时，派生表达式在浏览器里即时重算，不再调用模型；点击操作按钮则把回复排入队列或直接发回会话。代码块渲染失败时，插件会自动请智能体修复一次。
 
-A spec looks like this:
+一个 spec 示例：
 
 ~~~
 ```ui
@@ -43,35 +49,37 @@ Card("Estimate", [
 ```
 ~~~
 
-DSH renders a live card with interactive controls. Moving sliders or toggling choices recomputes derived expressions in the browser without another model call. Clicking action buttons queues or sends your reply back to the session.
+智能体也可以调用可选的 `render_ui` 工具，传入 spec 和一句结论。工具会先校验 spec，再把卡片显示在工具视图里；日常回复仍以 ```ui 代码块为主。
 
-## Replies you build
+## 组装回复与待发送队列
 
-Cards can collect a reply before anything is sent. A button with `Queue(text)` adds its text to your reply instead of sending it. `comments: true` adds a Comment action to each item of a `Plan`, `Steps`, `List`, `Table`, `Findings`, `Decision`, or `OptionCards`, and `editable: true` lets you rewrite an item's text. `Other()` opens a box for free-form input. A docked queue panel above the composer shows queued parts where you can remove items, send them together, or clear them.
+卡片可以先收集内容，再决定何时发送。按钮里的 `Queue(text)` 会把文字加入待发送回复，而不是立即发出；`comments: true` 给 `Plan`、`Steps`、`List`、`Table`、`Findings`、`Decision`、`OptionCards` 的每一项加上评论入口；`editable: true` 允许直接改写条目文字；`Other()` 弹出自由输入框。
 
-## Components (88 across 10 groups)
+所有排队片段都显示在输入框上方的待发送回复面板里，可以逐条移除、合并发送或一键清空。
 
-| Group | Components |
+## 组件总览（88 个组件，10 个分组）
+
+| 分组 | 组件 |
 | --- | --- |
-| **Layout** | `Card` · `Row` · `Stack` · `Grid` · `Tabs` · `Details` · `Divider` · `Carousel` |
-| **Content** | `Text` · `Callout` · `Draft` · `Metric` · `Badge` · `Icon` · `KeyValue` · `Image` · `File` · `Entity` · `Sources` · `List` |
-| **Data** | `Table` · `Chart` (bar, line, area, pie, scatter, radar, funnel, heatmap) · `Sparkline` · `Progress` · `Gauge` · `SegmentedBar` · `Steps` · `Timeline` · `Calendar` · `CalendarHeatmap` · `Tree` · `Code` · `Snippet` · `Diff` · `Diagram` |
-| **Media** | `ImageSearch` · `Gallery` · `Map` · `Hotspots` |
-| **Inputs** | `Slider` · `Stepper` · `Toggle` · `Choice` · `Radio` · `Select` · `Checklist` · `ListEditor` · `Input` · `TextArea` · `DateInput` · `Rating` · `OptionCards` · `Swatches` · `EditableTable` · `Button` · `Form` · `FollowUps` · `Other` |
-| **Widgets** | `Timer` · `Quiz` · `Flashcards` · `Walkthrough` |
-| **Project** | `Changes` · `Commits` · `PullRequest` · `Threads` · `Tests` · `Json` |
-| **Dev** | `Logs` · `StackTrace` · `Findings` · `Coverage` · `Dependencies` · `Pipeline` · `Benchmark` · `Waterfall` · `Treemap` |
-| **Manage** | `Board` · `Roadmap` · `Status` · `Plan` · `Decision` · `Estimate` · `Environments` |
-| **Evidence** | `Acceptance` · `Compare` · `Transcript` · `Provenance` |
+| **布局** | `Card` · `Row` · `Stack` · `Grid` · `Tabs` · `Details` · `Divider` · `Carousel` |
+| **内容** | `Text` · `Callout` · `Draft` · `Metric` · `Badge` · `Icon` · `KeyValue` · `Image` · `File` · `Entity` · `Sources` · `List` |
+| **数据** | `Table` · `Chart`（bar、line、area、pie、scatter、radar、funnel、heatmap） · `Sparkline` · `Progress` · `Gauge` · `SegmentedBar` · `Steps` · `Timeline` · `Calendar` · `CalendarHeatmap` · `Tree` · `Code` · `Snippet` · `Diff` · `Diagram` |
+| **媒体** | `ImageSearch` · `Gallery` · `Map` · `Hotspots` |
+| **输入** | `Slider` · `Stepper` · `Toggle` · `Choice` · `Radio` · `Select` · `Checklist` · `ListEditor` · `Input` · `TextArea` · `DateInput` · `Rating` · `OptionCards` · `Swatches` · `EditableTable` · `Button` · `Form` · `FollowUps` · `Other` |
+| **小工具** | `Timer` · `Quiz` · `Flashcards` · `Walkthrough` |
+| **项目** | `Changes` · `Commits` · `PullRequest` · `Threads` · `Tests` · `Json` |
+| **开发** | `Logs` · `StackTrace` · `Findings` · `Coverage` · `Dependencies` · `Pipeline` · `Benchmark` · `Waterfall` · `Treemap` |
+| **管理** | `Board` · `Roadmap` · `Status` · `Plan` · `Decision` · `Estimate` · `Environments` |
+| **证据** | `Acceptance` · `Compare` · `Transcript` · `Provenance` |
 
-## Slash commands & surfaces
+## 斜杠命令与界面入口
 
-- `/genui [prompt]` — Send Generative UI formatting instructions (with optional prompt) to the active session.
-- `/genui-demo [ComponentName]` — Render a live interactive Gen-UI gallery example directly in chat (for example `/genui-demo Decision`).
-- `/genui-gallery` — Open the **Gen-UI Gallery** panel (also accessible from the left sidebar) to browse examples and test specs in the Playground.
-- **Plugins -> dsh-plugin-genui** — Configure automatic instructions, auto-repair, web lookups, and extra readable folders (`$DSH_HOME/genui/settings.json`).
+- `/genui [提示词]`：向当前会话发送生成式 UI 的格式说明，可附带一段提示词。
+- `/genui-demo [组件名]`：在对话里直接渲染一个可交互的组件示例，例如 `/genui-demo Decision`。
+- `/genui-gallery`：打开 **Gen-UI 组件画廊**（左侧边栏也有入口），可浏览全部示例，并在演练场里调试 spec。
+- **Plugins -> @liuxing7954/dsh-plugin-genui**：配置自动注入指令、自动修复、联网检索和额外可读目录，配置写入 `$DSH_HOME/genui/settings.json`。
 
-## Architecture & Development
+## 开发与架构
 
 ```bash
 pnpm install
@@ -80,9 +88,9 @@ npm test
 npm run build
 ```
 
-- `src/dsh/server.ts` -> bundled to `dist/server.js` (Cordis host plugin: `shellEnv` for `$DSH_THREAD_STORAGE`, `systemPrompt`, `render_ui` tool, `turn/end` auto-repair, slash commands, and owner-authenticated `POST /genui/api`).
-- `src/dsh/client.tsx` + `src/client/compat/*` -> bundled to `dist/client.js` (Lazy-CJS module for DSH Web UI slots and Web DOM compatibility layer preserving upstream `shared/` and `client/components/*`).
+- `src/dsh/server.ts` 打包为 `dist/server.js`：Cordis 宿主插件，负责 `shellEnv` 注入 `$DSH_THREAD_STORAGE`、系统提示词、`render_ui` 工具、`turn/end` 自动修复、斜杠命令，以及 owner 鉴权的 `POST /genui/api`。
+- `src/dsh/client.tsx` 与 `src/client/compat/*` 打包为 `dist/client.js`：Lazy-CJS 模块，挂载 DSH Web UI 插槽，并提供 Web DOM 兼容层，复用上游 `shared/` 与 `client/components/*`。
 
-## License
+## 开源协议与致谢
 
-[Apache-2.0](LICENSE). Upstream Paseo port by [anh-chu](https://github.com/anh-chu/paseo-plugin-genui); original DSL, component catalog, and gallery examples by [ComicBit](https://github.com/ComicBit/bb-plugin-genui). Excalifont is under the SIL Open Font License (`assets/fonts/Excalifont-OFL.txt`).
+[Apache-2.0](LICENSE)。Paseo 移植版由 [anh-chu](https://github.com/anh-chu/paseo-plugin-genui) 维护；DSL、组件目录与画廊示例来自 [ComicBit](https://github.com/ComicBit/bb-plugin-genui)。Excalifont 字体使用 SIL Open Font License（`assets/fonts/Excalifont-OFL.txt`）。

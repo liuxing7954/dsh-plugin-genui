@@ -12,6 +12,38 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { COMPONENTS, componentSignature, type ComponentGroup, type ComponentName } from "../shared/core/catalog";
 
 const COMPONENT_COUNT = Object.keys(COMPONENTS).length;
+
+/** Source of every example already read, so switching groups back is instant. */
+const SPEC_CACHE = new Map<string, string>();
+const SPEC_CACHE_LIMIT = 256;
+
+function rememberSpec(file: string, source: string): void {
+  if (!SPEC_CACHE.has(file) && SPEC_CACHE.size >= SPEC_CACHE_LIMIT) {
+    const oldest = SPEC_CACHE.keys().next().value;
+    if (oldest !== undefined) SPEC_CACHE.delete(oldest);
+  }
+  SPEC_CACHE.set(file, source);
+}
+
+function describeError(cause: unknown): string {
+  if (cause instanceof Error) {
+    return cause.name === "AbortError" ? "请求被取消" : cause.message;
+  }
+  return String(cause);
+}
+
+const GROUP_LABELS: Record<ComponentGroup, string> = {
+  Layout: "布局",
+  Content: "内容",
+  Media: "媒体",
+  Data: "数据",
+  Inputs: "输入",
+  Widgets: "小组件",
+  Project: "项目",
+  Dev: "开发",
+  Manage: "管理",
+  Evidence: "证据",
+};
 import { componentsIn, GALLERY_GROUPS, searchComponents } from "../shared/logic/gallery-search";
 import { galleryGetRpc, galleryListRpc } from "../shared/rpc";
 import { SpecBlockView } from "./live-ui";
@@ -42,7 +74,7 @@ export function GallerySidebarItem({ currentScreen, openScreen }: PluginSidebarI
   return (
     <SidebarRow
       icon="LayoutGrid"
-      label="Gen-UI Gallery"
+      label="Gen-UI 组件画廊"
       active={currentScreen?.screenId === "gallery"}
       onPress={() => openScreen({ screenId: "gallery" })}
     />
@@ -134,7 +166,7 @@ function GalleryBody({
   const toast = useToast();
   const sendPreview = useCallback(
     async (msg: string) => {
-      toast.show(`Would send: ${msg}`, { variant: "info" });
+      toast.show(`预览模式，将发送：${msg}`, { variant: "info" });
     },
     [toast],
   );
@@ -153,10 +185,10 @@ function GalleryBody({
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
         <View style={{ gap: 2, flex: 1 }}>
           <Text style={{ color: theme.colors.foreground, fontSize: compact ? 18 : 22, fontWeight: "700" }}>
-            Generative UI Gallery
+            交互式 UI 组件画廊
           </Text>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12.5 }}>
-            {COMPONENT_COUNT} components in 10 groups · {files.length} live examples
+            {COMPONENT_COUNT} 个组件 · 10 个分组 · {files.length} 个实时示例
           </Text>
         </View>
         <View style={{ flexDirection: "row", gap: 6 }}>
@@ -178,10 +210,9 @@ function GalleryBody({
                     color: active ? theme.colors.accentForeground : theme.colors.foreground,
                     fontSize: 12.5,
                     fontWeight: "600",
-                    textTransform: "capitalize",
                   }}
                 >
-                  {tab}
+                  {tab === "browse" ? "浏览" : "演练场"}
                 </Text>
               </Pressable>
             );
@@ -192,7 +223,7 @@ function GalleryBody({
       {mode === "playground" ? (
         <View style={{ gap: 12 }}>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12.5 }}>
-            Edit the ```ui spec below and interact with the live preview:
+            编辑下方 ```ui 声明代码，实时预览交互效果：
           </Text>
           <TextInput
             multiline
@@ -233,7 +264,7 @@ function GalleryBody({
                 setQuery(txt);
                 if (txt.trim()) setSelectedComponent(null);
               }}
-              placeholder={`Search ${COMPONENT_COUNT} components (e.g. Chart, Diagram, Map, Decision, Kanban)…`}
+              placeholder={`搜索 ${COMPONENT_COUNT} 个组件（如 Table、Chart、Diagram、Decision、Plan）…`}
               placeholderTextColor={theme.colors.foregroundMuted}
               style={{
                 borderRadius: 8,
@@ -275,7 +306,7 @@ function GalleryBody({
                           fontWeight: active ? "600" : "400",
                         }}
                       >
-                        {group} ({componentsIn(group).length})
+                        {GROUP_LABELS[group]} ({componentsIn(group).length})
                       </Text>
                     </Pressable>
                   );
@@ -369,7 +400,7 @@ function GalleryComponentSection({
         {files.length > 1 ? (
           <Pressable onPress={() => setExpandedAll((e) => !e)}>
             <Text style={{ color: theme.colors.accent, fontSize: 12 }}>
-              {expandedAll ? "Show primary example" : `Show all ${files.length} examples`}
+              {expandedAll ? "仅看主示例" : `查看全部 ${files.length} 个示例`}
             </Text>
           </Pressable>
         ) : null}
@@ -405,17 +436,73 @@ function GalleryExampleCard({
   send(text: string): Promise<void>;
 }) {
   const getSpec = useRpc(galleryGetRpc);
-  const [source, setSource] = useState<string | null>(null);
+  const [source, setSource] = useState<string | null>(() => SPEC_CACHE.get(file) ?? null);
+  const [error, setError] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
+    const cached = SPEC_CACHE.get(file);
+    if (cached !== undefined) {
+      setSource(cached);
+      setError(null);
+      return;
+    }
+    const controller = new AbortController();
     let live = true;
-    void getSpec({ name: file }).then((res) => {
-      if (live) setSource(res.source);
-    });
+    setSource(null);
+    setError(null);
+    void getSpec({ name: file }, { signal: controller.signal })
+      .then((res) => {
+        if (!live) return;
+        rememberSpec(file, res.source);
+        setSource(res.source);
+        setError(null);
+      })
+      .catch((cause: unknown) => {
+        if (!live || controller.signal.aborted) return;
+        setError(describeError(cause));
+      });
     return () => {
       live = false;
+      controller.abort();
     };
-  }, [file, getSpec]);
+  }, [file, getSpec, retryKey]);
+
+  if (error !== null) {
+    return (
+      <View
+        style={{
+          padding: 12,
+          borderRadius: 10,
+          backgroundColor: theme.colors.surface1,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: theme.colors.border,
+          gap: 8,
+        }}
+      >
+        <Text style={{ color: theme.colors.foreground, fontSize: 12.5, fontWeight: "600" }}>
+          示例 {file} 加载失败
+        </Text>
+        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          原因：{error}
+        </Text>
+        <Pressable
+          onPress={() => setRetryKey((key) => key + 1)}
+          style={{
+            alignSelf: "flex-start",
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 6,
+            backgroundColor: theme.colors.accent,
+          }}
+        >
+          <Text style={{ color: theme.colors.accentForeground, fontSize: 12, fontWeight: "600" }}>
+            重试
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   if (source === null) {
     return (
@@ -428,7 +515,7 @@ function GalleryExampleCard({
           borderColor: theme.colors.border,
         }}
       >
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Loading {file}…</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>正在加载 {file}…</Text>
       </View>
     );
   }

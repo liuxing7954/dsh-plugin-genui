@@ -78,7 +78,7 @@ async function buildClient() {
     "(() => {",
     '  const __GENUI_MODULE_URL__ = typeof document !== "undefined" ? document.currentScript?.src : undefined;',
     '  window.__ModuleLoader__.load({',
-    '    id: "dsh-plugin-genui",',
+    '    id: "@liuxing7954/dsh-plugin-genui",',
     "    factory: (require) => {",
     '      "use strict";',
     "      const module = { exports: {} };",

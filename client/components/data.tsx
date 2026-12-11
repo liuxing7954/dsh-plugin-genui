@@ -86,7 +86,8 @@ export function Table({ props }: { props: Props }) {
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: theme.colors.border,
             overflow: "hidden",
-            ...(totalWidth > 0 ? { width: totalWidth } : { minWidth: "100%" }),
+            minWidth: "100%",
+            ...(totalWidth > 0 ? { width: Math.max(totalWidth, containerWidth) } : {}),
           }}
         >
           <View
@@ -122,6 +123,7 @@ export function Table({ props }: { props: Props }) {
               <View
                 key={rIdx}
                 style={{
+                  backgroundColor: theme.colors.surface0,
                   borderTopWidth: rIdx === 0 ? 0 : StyleSheet.hairlineWidth,
                   borderTopColor: theme.colors.border,
                 }}

@@ -17,7 +17,7 @@ When automatic instructions are enabled, DSH injects the Generative UI component
 - **Optional `render_ui` tool**: Agents can validate a `ui` spec with `render_ui` before showing it; invalid specs throw tool errors in the same turn so the model can fix them without showing broken UI. Approved automatically via `tools/pre-execute`.
 - **Repair of broken blocks**: When a turn completes (`turn/end`), the server checks closed ```ui blocks in the assistant reply. If any fail compilation or data loading, it sends one `[genui]` follow-up message per user turn (skipping child/subagent sessions).
 - **Sandboxed mini-apps**: ```app blocks run self-contained HTML and JavaScript inside a sandboxed iframe (`sandbox="allow-scripts"`) with a network-blocking Content Security Policy.
-- **Settings and web lookups**: Under **Plugins -> dsh-plugin-genui**, settings persist in `$DSH_HOME/genui/settings.json` to control automatic instructions, auto-repair, server-side web lookups, and extra readable folders. When web lookups are enabled, `POST /genui/api` proxies Wikimedia Commons searches, Photon geocoding, OpenStreetMap tiles, and HTTPS images behind DSH host owner authentication and private-IP SSRF checks.
+- **Settings and web lookups**: Under **Plugins -> @liuxing7954/dsh-plugin-genui**, settings persist in `$DSH_HOME/genui/settings.json` to control automatic instructions, auto-repair, server-side web lookups, and extra readable folders. When web lookups are enabled, `POST /genui/api` proxies Wikimedia Commons searches, Photon geocoding, OpenStreetMap tiles, and HTTPS images behind DSH host owner authentication and private-IP SSRF checks.
 
 ## Limits
 

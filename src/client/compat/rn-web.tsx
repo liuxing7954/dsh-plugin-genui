@@ -1,5 +1,6 @@
 import React, { forwardRef, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { resolveDshTheme } from "./theme";
 
 export type RNStyleObject = Record<string, any>;
 export type ViewStyle = RNStyleObject;
@@ -36,20 +37,88 @@ function flattenStyle(input: StyleProp<any>): RNStyleObject {
   return out;
 }
 
-const BORDER_WIDTH_KEYS = new Set([
-  "borderWidth",
-  "borderTopWidth",
-  "borderBottomWidth",
-  "borderLeftWidth",
-  "borderRightWidth",
-  "borderStartWidth",
-  "borderEndWidth",
-]);
+const BORDER_SIDES = ["Top", "Right", "Bottom", "Left"] as const;
+type BorderSide = (typeof BORDER_SIDES)[number];
 
+const MONOSPACE_STACK =
+  'var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace)';
+
+/** RN transform array -> a single valid CSS transform string. */
+function transformArrayToCss(value: readonly unknown[]): string | undefined {
+  const parts: string[] = [];
+  const length = (raw: unknown, unit: "deg" | "px"): string | null => {
+    if (typeof raw === "number" && Number.isFinite(raw)) return `${raw}${unit}`;
+    // RN also accepts unit strings such as "45deg" or "12px".
+    if (typeof raw === "string" && /^-?\d*\.?\d+[a-z%]*$/i.test(raw.trim())) return raw.trim();
+    return null;
+  };
+  const amount = (raw: unknown): string | null =>
+    typeof raw === "number" && Number.isFinite(raw) ? String(raw) : null;
+
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    for (const [op, raw] of Object.entries(entry as Record<string, unknown>)) {
+      switch (op) {
+        case "rotate":
+        case "rotateX":
+        case "rotateY":
+        case "rotateZ":
+        case "skewX":
+        case "skewY": {
+          const v = length(raw, "deg");
+          if (v) parts.push(`${op}(${v})`);
+          break;
+        }
+        case "scale":
+        case "scaleX":
+        case "scaleY":
+        case "scaleZ": {
+          const v = amount(raw);
+          if (v) parts.push(`${op}(${v})`);
+          break;
+        }
+        case "translateX":
+        case "translateY":
+        case "translateZ": {
+          const v = length(raw, "px");
+          if (v) parts.push(`${op}(${v})`);
+          break;
+        }
+        case "translate": {
+          const v = length(raw, "px");
+          if (v) parts.push(`translate(${v}, ${v})`);
+          break;
+        }
+        case "perspective": {
+          const v = length(raw, "px");
+          if (v) parts.push(`perspective(${v})`);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+  }
+  return parts.length > 0 ? parts.join(" ") : undefined;
+}
+
+/**
+ * RN style -> inline CSS, mirroring react-native-web's border expansion.
+ *
+ * A single-sided border such as `{ borderTopWidth: 1 }` must become four
+ * longhand widths (0 on the untouched sides). Leaving the other sides unset
+ * while adding `borderStyle: solid` lets the browser apply its initial
+ * `border-width: medium` (3px) with `currentColor`, i.e. a black 3px frame.
+ */
 export function toCssStyle(input: StyleProp<any>, defaults?: React.CSSProperties): React.CSSProperties {
   const flat = flattenStyle(input);
   const css: Record<string, any> = defaults ? { ...defaults } : {};
-  let hasBorderWidth = false;
+
+  let widthAll: unknown;
+  let colorAll: unknown;
+  let borderStyle: unknown;
+  const widths: Partial<Record<BorderSide, unknown>> = {};
+  const colors: Partial<Record<BorderSide, unknown>> = {};
 
   for (const [key, value] of Object.entries(flat)) {
     if (value === undefined || value === null) continue;
@@ -82,13 +151,44 @@ export function toCssStyle(input: StyleProp<any>, defaults?: React.CSSProperties
       case "marginEnd":
         css.marginInlineEnd = value;
         break;
+      case "borderWidth":
+        widthAll = value;
+        break;
+      case "borderTopWidth":
+      case "borderRightWidth":
+      case "borderBottomWidth":
+      case "borderLeftWidth":
+        widths[key.slice(6, -5) as BorderSide] = value;
+        break;
       case "borderStartWidth":
-        css.borderInlineStartWidth = value;
-        if (Number(value) > 0) hasBorderWidth = true;
+        widths.Left = value;
         break;
       case "borderEndWidth":
-        css.borderInlineEndWidth = value;
-        if (Number(value) > 0) hasBorderWidth = true;
+        widths.Right = value;
+        break;
+      case "borderColor":
+        colorAll = value;
+        break;
+      case "borderTopColor":
+      case "borderRightColor":
+      case "borderBottomColor":
+      case "borderLeftColor":
+        colors[key.slice(6, -5) as BorderSide] = value;
+        break;
+      case "borderStyle":
+        borderStyle = value;
+        break;
+      case "fontFamily":
+        css.fontFamily = value === "monospace" ? MONOSPACE_STACK : value;
+        break;
+      case "textDecorationLine":
+        css.textDecorationLine = value;
+        if (typeof value === "string" && value.includes("underline")) {
+          css.textUnderlineOffset = "2px";
+        }
+        break;
+      case "transform":
+        css.transform = Array.isArray(value) ? transformArrayToCss(value) : value;
         break;
       case "lineHeight":
         // RN numeric lineHeight is in px, whereas React DOM treats numeric lineHeight as multiplier.
@@ -112,16 +212,35 @@ export function toCssStyle(input: StyleProp<any>, defaults?: React.CSSProperties
         break;
       default:
         css[key] = value;
-        if (BORDER_WIDTH_KEYS.has(key) && Number(value) > 0) {
-          hasBorderWidth = true;
-        }
         break;
     }
   }
 
-  if (hasBorderWidth && css.borderStyle === undefined) {
-    css.borderStyle = "solid";
+  // Never let a shorthand and a longhand of the same border property reach React.
+  delete css.borderWidth;
+  delete css.borderColor;
+
+  const declaredWidths = [widthAll, ...Object.values(widths)].filter((w) => w !== undefined && w !== null);
+  const visible = declaredWidths.some((w) => Number(w) > 0);
+
+  if (visible) {
+    const baseWidth = widthAll ?? 0;
+    const baseColor = colorAll ?? "transparent";
+    for (const side of BORDER_SIDES) {
+      css[`border${side}Width`] = widths[side] !== undefined ? widths[side] : baseWidth;
+      css[`border${side}Color`] = colors[side] !== undefined ? colors[side] : baseColor;
+    }
+    css.borderStyle = borderStyle ?? "solid";
+  } else if (declaredWidths.length > 0) {
+    // Explicit zero (or only zeroes): keep every side at 0px so nothing can leak in.
+    const baseColor = colorAll ?? "transparent";
+    for (const side of BORDER_SIDES) {
+      css[`border${side}Width`] = widths[side] !== undefined ? widths[side] : 0;
+      css[`border${side}Color`] = colors[side] !== undefined ? colors[side] : baseColor;
+    }
+    if (borderStyle !== undefined) css.borderStyle = borderStyle;
   }
+
   return css as React.CSSProperties;
 }
 
@@ -273,6 +392,8 @@ export function Text({
     overflowWrap: "anywhere",
     userSelect: selectable === false ? "none" : "text",
     cursor: onPress ? "pointer" : undefined,
+    WebkitFontSmoothing: "antialiased",
+    MozOsxFontSmoothing: "grayscale",
     ...clampStyle,
   });
 
@@ -337,7 +458,14 @@ export function Pressable({
     boxSizing: "border-box",
     cursor: isDisabled ? "default" : "pointer",
     userSelect: "none",
+    transition: "background-color 120ms ease, border-color 120ms ease, opacity 120ms ease",
   });
+
+  // Gentle hover feedback when the caller did not supply its own state style.
+  // A disabled control keeps full opacity so its label stays legible.
+  if (!isDisabled && hovered && typeof style !== "function" && css.opacity === undefined) {
+    css.opacity = 0.92;
+  }
 
   return (
     <div
@@ -585,6 +713,7 @@ function ModalBase({
   children,
 }: ModalProps) {
   const isOpen = visible ?? open ?? false;
+  const { colors } = resolveDshTheme();
   const close = useCallback(() => {
     onRequestClose?.();
     onOpenChange?.(false);
@@ -629,10 +758,10 @@ function ModalBase({
             display: "flex",
             flexDirection: "column",
             borderRadius: 12,
-            backgroundColor: "var(--dsw-alias-bg-layer-1, #181a1f)",
-            border: "1px solid var(--dsw-alias-border-l1, #2e323c)",
-            color: "var(--dsw-alias-label-primary, #eef1f6)",
-            boxShadow: "0 16px 44px rgba(0, 0, 0, 0.4)",
+            backgroundColor: colors.surface1,
+            border: `1px solid ${colors.border}`,
+            color: colors.foreground,
+            boxShadow: "0 16px 44px rgba(0, 0, 0, 0.28)",
             overflow: "hidden",
           }}
         >
@@ -644,7 +773,7 @@ function ModalBase({
                 justifyContent: "space-between",
                 gap: 10,
                 padding: "12px 16px",
-                borderBottom: "1px solid var(--dsw-alias-border-l1, #2e323c)",
+                borderBottom: `1px solid ${colors.border}`,
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 600 }}>
@@ -658,7 +787,7 @@ function ModalBase({
                 style={{
                   border: "none",
                   background: "transparent",
-                  color: "var(--dsw-alias-label-secondary, #98a0ad)",
+                  color: colors.foregroundMuted,
                   cursor: "pointer",
                   fontSize: 16,
                   lineHeight: 1,
@@ -686,7 +815,7 @@ function ModalBase({
         zIndex: 9999,
         display: "flex",
         flexDirection: "column",
-        backgroundColor: transparent ? "rgba(0, 0, 0, 0.55)" : "var(--dsw-alias-bg-base, #111215)",
+        backgroundColor: transparent ? "rgba(0, 0, 0, 0.55)" : colors.surface0,
       }}
     >
       {children}

@@ -1,7 +1,7 @@
 {
-  "name": "dsh-plugin-genui",
+  "name": "@liuxing7954/dsh-plugin-genui",
   "version": "0.4.0",
-  "description": "DSH plugin: agents answer with interactive charts, diagrams, maps, plans, tables, and forms rendered inline in chat.",
+  "description": "DSH 交互式 UI 插件：在对话中内联渲染图表、表格、流程图、计划、决策与表单卡片。",
   "keywords": [
     "deepseek",
     "deepseek-harness",
@@ -13,7 +13,7 @@
     "diagrams",
     "maps"
   ],
-  "author": "anh-chu",
+  "author": "liuxing7954",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/server.js",
@@ -24,6 +24,9 @@
     "url": "git+https://github.com/liuxing7954/dsh-plugin-genui.git"
   },
   "bugs": "https://github.com/liuxing7954/dsh-plugin-genui/issues",
+  "publishConfig": {
+    "access": "public"
+  },
   "exports": {
     ".": "./dist/server.js",
     "./client": "./dist/client.js",

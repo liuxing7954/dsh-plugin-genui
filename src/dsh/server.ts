@@ -66,7 +66,7 @@ import { createDshHostBridge, type BridgeContextLike, type HostBridge } from "./
 import { allowOwnerRequest, isOriginAllowed, primeOwnerScope } from "./owner-admission";
 import { SettingsStore } from "./settings-store";
 
-export const name = "dsh-plugin-genui";
+export const name = "@liuxing7954/dsh-plugin-genui";
 export const inject: string[] = [];
 
 const API_PATH = "/genui/api";
@@ -476,11 +476,11 @@ export function apply(ctx: Context, config: unknown): void {
   try {
     anyCtx.inject(["shellEnv"], (scope: any) => {
       const dispose = scope.shellEnv?.register?.({
-        name: "dsh-plugin-genui",
+        name: "@liuxing7954/dsh-plugin-genui",
         variables: {
           DSH_THREAD_STORAGE: {
             description:
-              "Per-session scratch directory readable by Generative UI Load(), Image(), and Audio().",
+              "本会话的临时目录，供交互式 UI 的 Load()、Image() 与 Audio() 读取。",
           },
         },
         resolve(exec: { sessionId?: string; agent?: { session?: { id?: string } } }) {
@@ -598,8 +598,8 @@ export function apply(ctx: Context, config: unknown): void {
     anyCtx.inject(["commands"], (scope: any) => {
       const disposeGenui = scope.commands?.register?.({
         name: "genui",
-        description: "Send Generative UI formatting instructions (and optional prompt) to the current agent",
-        input: { hint: "[optional prompt]" },
+        description: "向当前智能体发送交互式 UI 格式规范（可附带提示词）",
+        input: { hint: "[可选提示词]" },
         handler: async (invocation: any) => {
           const s = store.read();
           const instructions = buildFullInstructions(s.webLookups, parseFolders(s.extraFolders));
@@ -608,7 +608,7 @@ export function apply(ctx: Context, config: unknown): void {
             ? `${GENUI_MARKER}\n\n${instructions}\n\n${extraPrompt}`
             : `${GENUI_MARKER}\n\n${instructions}\n\nReply briefly to confirm you are ready to answer with \`\`\`ui blocks.`;
           if (!invocation?.agent || typeof invocation.agent.followup !== "function") {
-            return { kind: "error" as const, text: "No active agent session available." };
+            return { kind: "error" as const, text: "当前没有可用的智能体会话。" };
           }
           await invocation.agent.followup({
             id: randomUUID(),
@@ -619,16 +619,16 @@ export function apply(ctx: Context, config: unknown): void {
           return {
             kind: "success" as const,
             text: extraPrompt
-              ? "Sent Generative UI instructions with your prompt."
-              : "Generative UI instructions sent to the agent.",
+              ? "已发送交互式 UI 指令，并附带你的提示词。"
+              : "已向智能体发送交互式 UI 指令。",
           };
         },
       });
 
       const disposeDemo = scope.commands?.register?.({
         name: "genui-demo",
-        description: "Render a live Generative UI gallery example directly in chat",
-        input: { hint: "[ComponentName]" },
+        description: "在对话中直接渲染一个实时交互式 UI 画廊示例",
+        input: { hint: "[组件名]" },
         handler: async (invocation: any) => {
           try {
             const rawInput = typeof invocation?.rawInput === "string" ? invocation.rawInput.trim() : "";

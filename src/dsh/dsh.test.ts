@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { agentStorageDir } from "../../server/data-source";
 import { createRenderUiTool } from "../../server/render-tool";
 import { REPAIR_MARKER } from "../../shared/fallback";
@@ -10,7 +10,19 @@ import { fileAddressFor } from "./file-address";
 import { allowOwnerRequest, isOriginAllowed } from "./owner-admission";
 import { apply, buildRpcHandlers, createApiHandler } from "./server";
 import { SettingsStore } from "./settings-store";
+import { toCssStyle } from "../client/compat/rn-web";
+import { TEXT_INPUT_CSS_DEFAULTS } from "../client/compat/paseo-shim";
+import { resolveDshTheme } from "../client/compat/theme";
 import { createWebLookups } from "../../server/web/lookups";
+import { refusal, resolveProxyUrl } from "../../server/web/net";
+import {
+  callGenUiRpc,
+  channelLimiter,
+  createLimiter,
+  FAST_CHANNEL_LIMIT,
+  rpcChannel,
+  SLOW_CHANNEL_LIMIT,
+} from "../client/compat/rpc-client";
 import { parseFolders } from "../../shared/settings";
 
 const cleanupDirs: string[] = [];
@@ -338,5 +350,395 @@ describe("dsh client helpers", () => {
     expect(fileAddressFor("s1", "/repo/proj", "/tmp/out.txt")).toBe(
       "dsh-resource://file/session/s1//tmp/out.txt",
     );
+  });
+});
+
+describe("rn-web toCssStyle", () => {
+  it("expands a single-sided border into four longhands without a shorthand", () => {
+    const css = toCssStyle({ borderTopWidth: 1, borderTopColor: "#e4e4e7" }) as Record<string, unknown>;
+
+    expect(css.borderTopWidth).toBe(1);
+    expect(css.borderRightWidth).toBe(0);
+    expect(css.borderBottomWidth).toBe(0);
+    expect(css.borderLeftWidth).toBe(0);
+    expect(css.borderStyle).toBe("solid");
+    expect(css.borderTopColor).toBe("#e4e4e7");
+    expect(css).not.toHaveProperty("borderWidth");
+    expect(css).not.toHaveProperty("borderColor");
+  });
+
+  it("keeps untouched sides at 0px when only one side has a width", () => {
+    const css = toCssStyle({ borderLeftWidth: 1, borderColor: "#2F3534" }) as Record<string, unknown>;
+
+    expect(css.borderLeftWidth).toBe(1);
+    expect(css.borderTopWidth).toBe(0);
+    expect(css.borderRightWidth).toBe(0);
+    expect(css.borderBottomWidth).toBe(0);
+    expect(css.borderTopColor).toBe("#2F3534");
+    expect(css.borderColor).toBeUndefined();
+  });
+
+  it("keeps an explicit zero border invisible", () => {
+    const css = toCssStyle({ borderWidth: 0, borderColor: "#e4e4e7" }) as Record<string, unknown>;
+
+    expect(css.borderTopWidth).toBe(0);
+    expect(css.borderRightWidth).toBe(0);
+    expect(css.borderBottomWidth).toBe(0);
+    expect(css.borderLeftWidth).toBe(0);
+    expect(css.borderWidth).toBeUndefined();
+  });
+
+  it("zeroes every TextInput border longhand when no border width is passed", () => {
+    const css = toCssStyle(undefined, TEXT_INPUT_CSS_DEFAULTS) as Record<string, unknown>;
+
+    expect(css.borderTopWidth).toBe(0);
+    expect(css.borderRightWidth).toBe(0);
+    expect(css.borderBottomWidth).toBe(0);
+    expect(css.borderLeftWidth).toBe(0);
+    expect(css.borderStyle).toBe("solid");
+    expect(css.borderTopColor).toBe("transparent");
+    expect(css.borderRightColor).toBe("transparent");
+    expect(css.borderBottomColor).toBe("transparent");
+    expect(css.borderLeftColor).toBe("transparent");
+    expect(css).not.toHaveProperty("border");
+    expect(css).not.toHaveProperty("borderWidth");
+  });
+
+  it("lets an explicit borderWidth override all four TextInput longhands", () => {
+    const css = toCssStyle(
+      { borderWidth: 1, borderColor: "#e4e4e7" },
+      TEXT_INPUT_CSS_DEFAULTS,
+    ) as Record<string, unknown>;
+
+    for (const side of ["Top", "Right", "Bottom", "Left"]) {
+      expect(css[`border${side}Width`]).toBe(1);
+      expect(css[`border${side}Color`]).toBe("#e4e4e7");
+    }
+    expect(css.borderStyle).toBe("solid");
+    expect(css).not.toHaveProperty("border");
+    expect(css).not.toHaveProperty("borderWidth");
+    expect(css).not.toHaveProperty("borderColor");
+  });
+
+  it("maps monospace and RN transform arrays to CSS", () => {
+    const css = toCssStyle({
+      fontFamily: "monospace",
+      transform: [{ rotate: "-2deg" }, { scale: 1.1 }, { translateX: 4 }],
+      textDecorationLine: "underline",
+    }) as Record<string, unknown>;
+
+    expect(String(css.fontFamily)).toContain("var(--ds-font-family-code");
+    expect(String(css.fontFamily)).toContain("ui-monospace");
+    expect(css.transform).toBe("rotate(-2deg) scale(1.1) translateX(4px)");
+    expect(css.textDecorationLine).toBe("underline");
+    expect(css.textUnderlineOffset).toBe("2px");
+  });
+});
+
+describe("dsh theme palette", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("returns the exact Paseo light palette with no document", () => {
+    const theme = resolveDshTheme();
+    expect(theme.mode).toBe("light");
+    expect(theme.colors.accent).toBe("#20744A");
+    expect(theme.colors.surface1).toBe("#fafafa");
+    expect(theme.colors.border).toBe("#e4e4e7");
+    expect(theme.colors.surface0).toBe("#ffffff");
+    expect(theme.colors.foreground).toBe("#1a1a1e");
+  });
+
+  it("switches to the Paseo dark palette when body carries data-ds-dark-theme", () => {
+    const body = {
+      hasAttribute: (n: string) => n === "data-ds-dark-theme",
+      getAttribute: () => null,
+    };
+    vi.stubGlobal("document", { documentElement: { hasAttribute: () => false, getAttribute: () => null }, body });
+    vi.stubGlobal("getComputedStyle", () => ({
+      getPropertyValue: () => "",
+      backgroundColor: "rgb(255, 255, 255)",
+    }));
+
+    const theme = resolveDshTheme();
+    expect(theme.mode).toBe("dark");
+    expect(theme.colors.surface0).toBe("#181B1A");
+    expect(theme.colors.surface1).toBe("#1E2120");
+    expect(theme.colors.accent).toBe("#239956");
+    expect(theme.colors.border).toBe("#2F3534");
+
+    vi.unstubAllGlobals();
+    expect(resolveDshTheme().mode).toBe("light");
+  });
+});
+
+describe("rpc-client dual-channel limiter", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("caps concurrency at the limit and runs queued work in order", async () => {
+    const limiter = createLimiter(2);
+    expect(limiter.limit).toBe(2);
+    const started: number[] = [];
+    const releases: Array<() => void> = [];
+    let active = 0;
+    let peak = 0;
+
+    const tasks = [0, 1, 2, 3].map((index) =>
+      limiter.run(async () => {
+        started.push(index);
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise<void>((resolve) => releases.push(resolve));
+        active -= 1;
+        return index;
+      }),
+    );
+    const all = Promise.all(tasks);
+
+    await tick();
+    expect(started).toEqual([0, 1]);
+    expect(peak).toBe(2);
+    expect(limiter.active).toBe(2);
+    expect(limiter.waiting).toBe(2);
+
+    releases.shift()!();
+    await tick();
+    expect(started).toEqual([0, 1, 2]);
+    releases.shift()!();
+    await tick();
+    expect(started).toEqual([0, 1, 2, 3]);
+    expect(peak).toBe(2);
+
+    while (releases.length > 0) {
+      releases.shift()!();
+      await tick();
+    }
+    await expect(all).resolves.toEqual([0, 1, 2, 3]);
+    expect(limiter.active).toBe(0);
+    expect(limiter.waiting).toBe(0);
+  });
+
+  it("drops a queued task on abort without ever running it", async () => {
+    const limiter = createLimiter(1);
+    let release: (() => void) | null = null;
+    const first = limiter.run(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return "first";
+    });
+    await tick();
+
+    const controller = new AbortController();
+    let ran = false;
+    const queued = limiter.run(async () => {
+      ran = true;
+      return "queued";
+    }, controller.signal);
+    expect(limiter.waiting).toBe(1);
+
+    controller.abort();
+    await expect(queued).rejects.toMatchObject({ name: "AbortError" });
+    expect(ran).toBe(false);
+    expect(limiter.waiting).toBe(0);
+
+    release!();
+    await expect(first).resolves.toBe("first");
+    expect(limiter.active).toBe(0);
+  });
+
+  it("aborts the task signal of an in-flight call", async () => {
+    const limiter = createLimiter(1);
+    const controller = new AbortController();
+    let seen: AbortSignal | null = null;
+    const running = limiter.run(
+      (signal) =>
+        new Promise<string>((_resolve, reject) => {
+          seen = signal;
+          signal.addEventListener("abort", () => {
+            const error = new Error("aborted by caller");
+            error.name = "AbortError";
+            reject(error);
+          });
+        }),
+      controller.signal,
+    );
+    await tick();
+    expect(seen).not.toBeNull();
+
+    controller.abort();
+    await expect(running).rejects.toMatchObject({ name: "AbortError" });
+    expect(seen!.aborted).toBe(true);
+    expect(limiter.active).toBe(0);
+  });
+
+  it("classifies web_* RPCs as slow and keeps local RPCs on the fast channel", () => {
+    expect(rpcChannel("genui.web_tile")).toBe("slow");
+    expect(rpcChannel("genui.web_search")).toBe("slow");
+    expect(rpcChannel("genui.web_geocode")).toBe("slow");
+    expect(rpcChannel("genui.web_image")).toBe("slow");
+    expect(rpcChannel("genui.gallery_get")).toBe("fast");
+    expect(rpcChannel("genui.gallery_list")).toBe("fast");
+    expect(rpcChannel("genui.settings_get")).toBe("fast");
+    expect(channelLimiter("genui.web_tile").limit).toBe(2);
+    expect(channelLimiter("genui.gallery_get").limit).toBe(4);
+    expect(SLOW_CHANNEL_LIMIT).toBe(2);
+    expect(FAST_CHANNEL_LIMIT).toBe(4);
+  });
+
+  it("runs at most two genui.web_* calls while genui.gallery_get still resolves", async () => {
+    const inFlight: Array<{ method: string; resolve: (body: unknown) => void }> = [];
+    let slowActive = 0;
+    let slowPeak = 0;
+    let fastActive = 0;
+    let fastPeak = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        const method = (JSON.parse(String(init.body)) as { method: string }).method;
+        const slow = method.startsWith("genui.web_");
+        if (slow) {
+          slowActive += 1;
+          slowPeak = Math.max(slowPeak, slowActive);
+        } else {
+          fastActive += 1;
+          fastPeak = Math.max(fastPeak, fastActive);
+        }
+        return new Promise<Response>((resolve) => {
+          let settled = false;
+          inFlight.push({
+            method,
+            resolve: (body) => {
+              if (settled) return;
+              settled = true;
+              if (slow) slowActive -= 1;
+              else fastActive -= 1;
+              resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
+            },
+          });
+        });
+      }),
+    );
+
+    const tiles = Array.from({ length: 6 }, (_unused, index) =>
+      callGenUiRpc<{ z: number; x: number; y: number }, { ok: boolean }>("genui.web_tile", { z: 14, x: index, y: 1 }),
+    );
+    const locals = [
+      callGenUiRpc<Record<string, never>, { source: string }>("genui.gallery_get", { name: "Card.ui" }),
+      callGenUiRpc<Record<string, never>, { names: string[] }>("genui.gallery_list", {}),
+    ];
+
+    await tick();
+    expect(inFlight.filter((entry) => entry.method === "genui.web_tile")).toHaveLength(2);
+    expect(inFlight.filter((entry) => entry.method.startsWith("genui.gallery"))).toHaveLength(2);
+    expect(slowPeak).toBe(2);
+    expect(fastPeak).toBe(2);
+
+    for (const entry of inFlight.filter((item) => item.method.startsWith("genui.gallery"))) {
+      entry.resolve({ ok: true, data: { source: "Card(\"x\", [])", names: ["Card.ui"] } });
+    }
+    await expect(Promise.all(locals)).resolves.toHaveLength(2);
+
+    // A finished local call frees a fast slot without touching the slow pair.
+    expect(slowActive).toBe(2);
+
+    const drained = Promise.all(tiles);
+    for (let round = 0; round < 20; round += 1) {
+      while (inFlight.length > 0) {
+        inFlight.shift()!.resolve({ ok: true, data: { ok: true } });
+      }
+      await tick();
+    }
+    await expect(drained).resolves.toHaveLength(6);
+    expect(slowPeak).toBe(2);
+    expect(slowActive).toBe(0);
+    expect(fastActive).toBe(0);
+  });
+
+  it("cancels a queued genui.web_* call before fetch is made", async () => {
+    const bodies: string[] = [];
+    const pending: Array<(body: unknown) => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        bodies.push(String(init.body));
+        return new Promise<Response>((resolve) => {
+          pending.push((body) =>
+            resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })),
+          );
+        });
+      }),
+    );
+
+    const controller = new AbortController();
+    const calls = [
+      callGenUiRpc("genui.web_tile", { z: 1, x: 1, y: 1 }),
+      callGenUiRpc("genui.web_tile", { z: 1, x: 2, y: 1 }),
+      callGenUiRpc("genui.web_tile", { z: 1, x: 3, y: 1 }),
+      callGenUiRpc("genui.web_tile", { z: 1, x: 4, y: 1 }, { signal: controller.signal }),
+    ];
+    await tick();
+    expect(bodies).toHaveLength(2);
+
+    controller.abort();
+    await expect(calls[3]).rejects.toMatchObject({ name: "AbortError" });
+    expect(bodies).toHaveLength(2);
+
+    pending[0]({ ok: true, data: { ok: true } });
+    await tick();
+    expect(bodies).toHaveLength(3);
+    expect(bodies.some((body) => body.includes('"x":4'))).toBe(false);
+    pending[1]({ ok: true, data: { ok: true } });
+    pending[2]({ ok: true, data: { ok: true } });
+    await expect(Promise.all(calls.slice(0, 3))).resolves.toHaveLength(3);
+  });
+});
+
+describe("web net proxy resolution & refusal", () => {
+  const openstreetmap = "tile.openstreetmap.org";
+
+  it("reads HTTPS_PROXY / https_proxy / ALL_PROXY and only accepts http(s) proxies", () => {
+    expect(resolveProxyUrl(openstreetmap, { HTTPS_PROXY: "http://127.0.0.1:8080" }, "linux")?.href).toBe(
+      "http://127.0.0.1:8080/",
+    );
+    expect(resolveProxyUrl(openstreetmap, { https_proxy: "http://127.0.0.1:8080" }, "linux")?.port).toBe("8080");
+    expect(resolveProxyUrl(openstreetmap, { ALL_PROXY: "http://127.0.0.1:7898" }, "linux")?.port).toBe("7898");
+    expect(resolveProxyUrl(openstreetmap, { all_proxy: "http://127.0.0.1:7899" }, "linux")?.port).toBe("7899");
+    expect(resolveProxyUrl(openstreetmap, { HTTPS_PROXY: "socks5://127.0.0.1:1080" }, "linux")).toBeNull();
+    expect(resolveProxyUrl(openstreetmap, { HTTPS_PROXY: "http://proxy.example:8080" }, "win32")?.hostname).toBe(
+      "proxy.example",
+    );
+    expect(resolveProxyUrl(openstreetmap, {}, "linux")).toBeNull();
+  });
+
+  it("honours NO_PROXY / no_proxy, including wildcards and local names", () => {
+    const env = { HTTPS_PROXY: "http://127.0.0.1:8080" };
+    expect(resolveProxyUrl("commons.wikimedia.org", { ...env, NO_PROXY: "wikimedia.org" }, "linux")).toBeNull();
+    expect(resolveProxyUrl("photon.komoot.io", { ...env, NO_PROXY: ".komoot.io" }, "linux")).toBeNull();
+    expect(resolveProxyUrl("api.example.com", { ...env, no_proxy: "*.example.com" }, "linux")).toBeNull();
+    expect(resolveProxyUrl("sub.example.com", { ...env, NO_PROXY: "example.com" }, "linux")).toBeNull();
+    expect(resolveProxyUrl("example.com.evil.test", { ...env, NO_PROXY: "example.com" }, "linux")).not.toBeNull();
+    expect(resolveProxyUrl("anything.test", { ...env, NO_PROXY: "*" }, "linux")).toBeNull();
+    expect(resolveProxyUrl("localhost", env, "linux")).toBeNull();
+    expect(resolveProxyUrl("127.0.0.1", env, "linux")).toBeNull();
+    expect(resolveProxyUrl("::1", env, "linux")).toBeNull();
+    expect(resolveProxyUrl("tile.openstreetmap.org", env, "linux")).not.toBeNull();
+  });
+
+  it("still refuses anything that is not public https", () => {
+    expect(refusal(new URL("https://tile.openstreetmap.org/14/13619/6951.png"))).toBeNull();
+    expect(refusal(new URL("http://tile.openstreetmap.org/14/13619/6951.png"))).toContain("https");
+    expect(refusal(new URL("https://user:secret@example.com/"))).toContain("credentials");
+    expect(refusal(new URL("https://example.com:8443/"))).toContain("port");
+    expect(refusal(new URL("https://127.0.0.1/"))).toContain("public internet");
+    expect(refusal(new URL("https://10.0.0.8/"))).toContain("public internet");
+    expect(refusal(new URL("https://[::1]/"))).toContain("public internet");
+    expect(refusal(new URL("https://[2001:db8::1]/"))).toContain("public internet");
   });
 });

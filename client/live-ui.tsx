@@ -22,6 +22,13 @@ import { clearQueue, queueOf, setQueued as setQueuedFor, useReplyQueue } from ".
 import { UiRuntimeContext, type UiRuntime } from "./runtime";
 import { canRenderWebIframe, mountSandboxedAppIframe, openWorkspaceFile, readStorage, writeStorage } from "./web";
 
+/** Crisp text on macOS for every inline UI surface (chat fence, tool, demo, gallery). */
+const CRISP_TEXT = {
+  WebkitFontSmoothing: "antialiased",
+  MozOsxFontSmoothing: "grayscale",
+  textRendering: "optimizeLegibility",
+} as const;
+
 function readStoredValues(storageKey: string): Record<string, Value> {
   const raw = readStorage(storageKey);
   if (raw === null) return {};
@@ -48,6 +55,7 @@ export function LiveUi({
   playAudio,
   superseded = false,
   agentId,
+  queueAgentId,
   blockKey,
   theme,
   compact,
@@ -67,6 +75,7 @@ export function LiveUi({
   playAudio: UiRuntime["playAudio"];
   superseded?: boolean;
   agentId: string | null;
+  queueAgentId?: string | null;
   blockKey: string | null;
   theme: PluginTheme;
   compact: boolean;
@@ -104,8 +113,9 @@ export function LiveUi({
     [initial],
   );
 
-  // The gallery has no agent; its UIs share one local queue.
-  const queueAgent = agentId ?? "local";
+  // The gallery has no agent; its UIs share one local queue unless the host
+  // passes queueAgentId so a gallery-scoped block still lands in the session dock.
+  const queueAgent = queueAgentId ?? agentId ?? "local";
   const queue = useReplyQueue(queueAgent);
   const queuePrefix = blockKey ?? stateKey;
   const setQueued = useCallback(
@@ -203,7 +213,7 @@ export function LiveUi({
 
   return (
     <UiRuntimeContext.Provider value={runtime}>
-      <View style={{ gap: 6, marginVertical: 4 }}>
+      <View style={{ gap: 6, marginVertical: 4, ...CRISP_TEXT }}>
         <View style={{ gap: compact ? 8 : 10 }}>
           <RenderNodes nodes={roots} isolate />
         </View>
@@ -408,6 +418,7 @@ export function SpecBlockView({
   compact,
   platform,
   footerLabel,
+  queueAgentId,
 }: {
   code: string;
   complete: boolean;
@@ -420,6 +431,7 @@ export function SpecBlockView({
   compact: boolean;
   platform: "ios" | "android" | "web";
   footerLabel?: string;
+  queueAgentId?: string | null;
 }) {
   const result = useMemo(() => compileStreaming(code), [code]);
   const lastGood = useRef(result.program === null ? null : result);
@@ -489,6 +501,7 @@ export function SpecBlockView({
       loadAudio={loadAudio}
       playAudio={playAudio}
       agentId={agentId}
+      queueAgentId={queueAgentId}
       blockKey={scope === "gallery" ? null : stateKey}
       theme={theme}
       compact={compact}

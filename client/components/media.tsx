@@ -1,8 +1,18 @@
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { ExternalLink } from "@getpaseo/plugin/client/ui";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Image as RNImage, Pressable, StyleSheet, Text, View } from "react-native";
-import { fitView, project, tileZoom, toScreen, visibleTiles, zoomAround } from "../../shared/logic/mapMath";
+import {
+  clampView,
+  fitView,
+  pan,
+  project,
+  tileZoom,
+  toScreen,
+  visibleTiles,
+  zoomAround,
+  type View as MapCamera,
+} from "../../shared/logic/mapMath";
 import { hotspotPoints, imageRef } from "../../shared/logic/references-model";
 import { asRecord, finiteNumber, list, optionalText, text, type Props } from "../../shared/logic/values";
 import { useGeocodePlace, useImageSearch, useMapTileLoader } from "../loaders";
@@ -227,32 +237,108 @@ export function MapView({ props }: { props: Props }) {
     };
   }, [geocode, places]);
 
-  const mapSize = { width: 520, height: 220 };
+  // The card can be much wider than the 520px design; measure it so the tile
+  // grid covers the whole strip instead of leaving a blank right edge.
+  const [mapWidth, setMapWidth] = useState(520);
+  const mapSize = useMemo(() => ({ width: Math.max(280, mapWidth), height: 220 }), [mapWidth]);
   const worldPoints = useMemo(() => resolved.map((p) => project(p.lat, p.lng)), [resolved]);
-  const fitted = useMemo(() => fitView(worldPoints, mapSize, 36, 15), [worldPoints]);
-  const [zoomDelta, setZoomDelta] = useState(0);
-  const view = useMemo(
-    () => zoomAround(fitted, fitted.zoom + zoomDelta, { left: mapSize.width / 2, top: mapSize.height / 2 }, mapSize),
-    [fitted, zoomDelta],
-  );
-  const tiles = useMemo(() => visibleTiles(view, mapSize, tileZoom(view)), [view]);
-  const [tileData, setTileData] = useState<ReadonlyMap<string, string>>(new Map());
+  const fitted = useMemo(() => fitView(worldPoints, mapSize, 36, 15), [worldPoints, mapSize]);
+  const [customView, setCustomView] = useState<MapCamera | null>(null);
+  const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
-    let live = true;
+    setCustomView(null);
+  }, [resolved]);
+
+  const view = useMemo(
+    () => (customView ? clampView(customView, mapSize) : fitted),
+    [customView, fitted, mapSize],
+  );
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const mapSizeRef = useRef(mapSize);
+  mapSizeRef.current = mapSize;
+  const mapRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ pointerId: number; lastX: number; lastY: number } | null>(null);
+
+  const hasMap = resolved.length > 0;
+
+  useEffect(() => {
+    const el = mapRef.current;
+    if (!el || !hasMap) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const anchor = {
+        left: event.clientX - rect.left,
+        top: event.clientY - rect.top,
+      };
+      const rawDelta =
+        event.deltaMode === 1
+          ? event.deltaY * 16
+          : event.deltaMode === 2
+            ? event.deltaY * mapSizeRef.current.height
+            : event.deltaY;
+      const step = Math.max(-0.75, Math.min(0.75, -rawDelta * 0.0035));
+      if (step === 0) return;
+      setCustomView((prev) => {
+        const base = prev ?? viewRef.current;
+        return zoomAround(base, base.zoom + step, anchor, mapSizeRef.current);
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [hasMap]);
+
+  const zoomBy = (delta: number) => {
+    const size = mapSizeRef.current;
+    const center = { left: size.width / 2, top: size.height / 2 };
+    setCustomView((prev) => {
+      const base = prev ?? viewRef.current;
+      return zoomAround(base, base.zoom + delta, center, size);
+    });
+  };
+
+  const endDrag = (pointerId?: number) => {
+    if (pointerId !== undefined && dragRef.current?.pointerId !== pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+  };
+
+  const tiles = useMemo(() => visibleTiles(view, mapSize, tileZoom(view)), [view, mapSize]);
+  const [tileData, setTileData] = useState<ReadonlyMap<string, string>>(new Map());
+  // Every tile whose request has been started, so a state update from one
+  // arriving tile cannot schedule the whole visible set again. A failure is
+  // removed, which lets a later zoom or remount retry it.
+  const requestedRef = useRef(new Set<string>());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (resolved.length === 0) return;
     for (const tile of tiles) {
       const k = `${tile.z}/${tile.x}/${tile.y}`;
-      if (tileData.has(k)) continue;
-      void loadTile(tile.z, tile.x, tile.y).then((res) => {
-        if (live && res.ok) {
-          setTileData((prev) => new Map(prev).set(k, res.dataUrl));
-        }
-      });
+      if (requestedRef.current.has(k)) continue;
+      requestedRef.current.add(k);
+      // A view change must not throw away a tile already on its way: the key
+      // is still what this map wants, so the result stays valid.
+      void loadTile(tile.z, tile.x, tile.y)
+        .then((res) => {
+          if (!mountedRef.current) return;
+          if (res.ok) setTileData((prev) => new Map(prev).set(k, res.dataUrl));
+          else requestedRef.current.delete(k);
+        })
+        .catch(() => {
+          requestedRef.current.delete(k);
+        });
     }
-    return () => {
-      live = false;
-    };
-  }, [loadTile, tiles, tileData]);
+  }, [loadTile, tiles, resolved.length]);
 
   return (
     <View
@@ -266,19 +352,69 @@ export function MapView({ props }: { props: Props }) {
       }}
     >
       {resolved.length > 0 ? (
-        <View style={{ width: "100%", height: mapSize.height, backgroundColor: theme.colors.surface1, overflow: "hidden" }}>
+        <View
+          ref={mapRef}
+          onLayout={(event) => {
+            const width = Math.round(event.nativeEvent.layout.width);
+            if (width > 0 && width !== mapWidth) setMapWidth(width);
+          }}
+          onPointerDown={(event) => {
+            if (event.pointerType === "mouse" && event.button !== 0) return;
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+            dragRef.current = { pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY };
+            setDragging(true);
+          }}
+          onPointerMove={(event) => {
+            const drag = dragRef.current;
+            if (!drag || drag.pointerId !== event.pointerId) return;
+            const dx = event.clientX - drag.lastX;
+            const dy = event.clientY - drag.lastY;
+            drag.lastX = event.clientX;
+            drag.lastY = event.clientY;
+            if (dx === 0 && dy === 0) return;
+            setCustomView((prev) => pan(prev ?? viewRef.current, dx, dy, mapSizeRef.current));
+          }}
+          onPointerUp={(event) => {
+            if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+              event.currentTarget.releasePointerCapture?.(event.pointerId);
+            }
+            endDrag(event.pointerId);
+          }}
+          onPointerCancel={(event) => endDrag(event.pointerId)}
+          onLostPointerCapture={(event) => endDrag(event.pointerId)}
+          onDoubleClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            const anchor = { left: event.clientX - rect.left, top: event.clientY - rect.top };
+            setCustomView((prev) => {
+              const base = prev ?? viewRef.current;
+              return zoomAround(base, base.zoom + 1, anchor, mapSizeRef.current);
+            });
+          }}
+          style={{
+            width: "100%",
+            height: mapSize.height,
+            backgroundColor: theme.colors.surface1,
+            overflow: "hidden",
+            cursor: dragging ? "grabbing" : "grab",
+            touchAction: "none",
+            userSelect: "none",
+          }}
+        >
           {tiles.map((tile) => {
             const uri = tileData.get(`${tile.z}/${tile.x}/${tile.y}`);
             return uri ? (
               <RNImage
                 key={tile.key}
                 source={{ uri }}
+                draggable={false}
                 style={{
                   position: "absolute",
                   left: tile.left,
                   top: tile.top,
                   width: tile.size,
                   height: tile.size,
+                  pointerEvents: "none",
+                  userSelect: "none",
                 }}
               />
             ) : null;
@@ -288,6 +424,7 @@ export function MapView({ props }: { props: Props }) {
             return (
               <View
                 key={`${place.name}:${idx}`}
+                pointerEvents="none"
                 style={{
                   position: "absolute",
                   left: pt.left - 11,
@@ -302,38 +439,69 @@ export function MapView({ props }: { props: Props }) {
                   justifyContent: "center",
                 }}
               >
-                <Text style={{ color: theme.colors.accentForeground, fontSize: 10, fontWeight: "700" }}>
+                <Text selectable={false} style={{ color: theme.colors.accentForeground, fontSize: 10, fontWeight: "700" }}>
                   {idx + 1}
                 </Text>
               </View>
             );
           })}
-          <View style={{ position: "absolute", right: 8, top: 8, gap: 4 }}>
+          <View
+            onPointerDown={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+            style={{ position: "absolute", right: 8, top: 8, gap: 4 }}
+          >
             <Pressable
-              onPress={() => setZoomDelta((d) => d + 1)}
+              accessibilityLabel="放大地图"
+              title="放大"
+              onPress={() => zoomBy(1)}
               style={{
                 width: 26,
                 height: 26,
                 borderRadius: 6,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: theme.colors.border,
                 backgroundColor: theme.colors.surface0,
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
-              <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>+</Text>
+              <Text selectable={false} style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>+</Text>
             </Pressable>
             <Pressable
-              onPress={() => setZoomDelta((d) => d - 1)}
+              accessibilityLabel="缩小地图"
+              title="缩小"
+              onPress={() => zoomBy(-1)}
               style={{
                 width: 26,
                 height: 26,
                 borderRadius: 6,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: theme.colors.border,
                 backgroundColor: theme.colors.surface0,
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
-              <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>−</Text>
+              <Text selectable={false} style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>−</Text>
+            </Pressable>
+            <Pressable
+              accessibilityLabel="复位视图"
+              title="复位视图"
+              disabled={customView === null}
+              onPress={() => setCustomView(null)}
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 6,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surface0,
+                opacity: customView === null ? 0.45 : 1,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Icon name="rotate-ccw" size={13} color={theme.colors.foreground} />
             </Pressable>
           </View>
         </View>

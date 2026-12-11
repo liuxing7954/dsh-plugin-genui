@@ -11,7 +11,7 @@ import { useDshTheme } from "../client/compat/theme";
 import { fileAddressFor } from "./file-address";
 
 export { fileAddressFor };
-export const name = "dsh-plugin-genui";
+export const name = "@liuxing7954/dsh-plugin-genui";
 export const inject = ["slots"];
 
 function hashPrefix(text: string): string {
@@ -50,6 +50,13 @@ function createWebAudioPlayer(): (dataUrl: string) => Promise<void> {
 }
 
 const playWebAudio = createWebAudioPlayer();
+
+// Crisp text on macOS: avoid the fuzzy subpixel look inside our own surfaces.
+const CRISP_TEXT: React.CSSProperties = {
+  WebkitFontSmoothing: "antialiased",
+  MozOsxFontSmoothing: "grayscale",
+  textRendering: "optimizeLegibility",
+};
 
 interface SessionControllerLike {
   binding?: (sessionId: string) => {
@@ -186,7 +193,7 @@ export function apply(ctx: CordisContext): void {
       {
         name: "conversation.chat.markdown.fence",
         key: "ui",
-        id: "dsh-plugin-genui/fence/ui",
+        id: "@liuxing7954/dsh-plugin-genui/fence/ui",
         inject: (sessionId: string) => ({
           sessionId,
           sendPrompt: (text: string) => sendPromptToSession(sessionId, text),
@@ -199,7 +206,7 @@ export function apply(ctx: CordisContext): void {
       {
         name: "conversation.chat.markdown.fence",
         key: "app",
-        id: "dsh-plugin-genui/fence/app",
+        id: "@liuxing7954/dsh-plugin-genui/fence/app",
       },
       AppFenceLayer,
     );
@@ -274,14 +281,14 @@ export function apply(ctx: CordisContext): void {
 
     if (props.phase === "preparing" || props.phase === "start") {
       return (
-        <View style={{ gap: 6, paddingVertical: 4 }}>
+        <View style={{ gap: 6, paddingVertical: 4, ...CRISP_TEXT }}>
           {answer ? (
             <Text style={{ color: theme.colors.foreground, fontSize: 13.5, lineHeight: 20 }}>
               {answer}
             </Text>
           ) : null}
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            Preparing interactive UI…
+            正在生成交互式 UI…
           </Text>
         </View>
       );
@@ -294,7 +301,7 @@ export function apply(ctx: CordisContext): void {
       const errText =
         (typeof block.error?.message === "string" && block.error.message) ||
         textBlock ||
-        "Interactive UI check failed.";
+        "交互式 UI 校验失败。";
       return (
         <View
           style={{
@@ -304,6 +311,7 @@ export function apply(ctx: CordisContext): void {
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: theme.colors.border,
             backgroundColor: theme.colors.surface1,
+            ...CRISP_TEXT,
           }}
         >
           <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{errText}</Text>
@@ -341,7 +349,7 @@ export function apply(ctx: CordisContext): void {
       {
         name: "tool.call.toolview",
         key: "render_ui",
-        id: "dsh-plugin-genui/tool/render_ui",
+        id: "@liuxing7954/dsh-plugin-genui/tool/render_ui",
         inject: (sessionId: string) => ({
           sessionId,
           sendPrompt: (text: string) => sendPromptToSession(sessionId, text),
@@ -418,6 +426,7 @@ export function apply(ctx: CordisContext): void {
         compact={false}
         platform="web"
         footerLabel={`demo/${demoPayload.name}`}
+        queueAgentId={agentId}
       />
     );
   }
@@ -427,7 +436,7 @@ export function apply(ctx: CordisContext): void {
       {
         name: "conversation.chat.commandview",
         key: "genui-demo",
-        id: "dsh-plugin-genui/command/genui-demo",
+        id: "@liuxing7954/dsh-plugin-genui/command/genui-demo",
         inject: (sessionId: string) => ({
           sessionId,
           sendPrompt: (text: string) => sendPromptToSession(sessionId, text),
@@ -464,7 +473,7 @@ export function apply(ctx: CordisContext): void {
       >
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11.5, fontWeight: "600" }}>
-            Queued reply parts ({queue.length})
+            待发送回复片段（{queue.length}）
           </Text>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Pressable
@@ -485,7 +494,7 @@ export function apply(ctx: CordisContext): void {
               }}
             >
               <Text style={{ color: theme.colors.accentForeground, fontSize: 11.5, fontWeight: "600" }}>
-                Send now
+                立即发送
               </Text>
             </Pressable>
             <Pressable
@@ -501,7 +510,7 @@ export function apply(ctx: CordisContext): void {
               }}
             >
               <Text style={{ color: theme.colors.foreground, fontSize: 11.5, fontWeight: "500" }}>
-                Clear
+                清空
               </Text>
             </Pressable>
           </View>
@@ -525,7 +534,7 @@ export function apply(ctx: CordisContext): void {
             </Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Remove"
+              accessibilityLabel="移除"
               onPress={() => setQueued(agentId, item.id, null)}
             >
               <Icon name="Trash2" size={13} color={theme.colors.foregroundMuted} />
@@ -582,6 +591,7 @@ export function apply(ctx: CordisContext): void {
           width: "100%",
           overflowY: "auto",
           backgroundColor: theme.colors.surface0,
+          ...CRISP_TEXT,
         }}
       >
         <GalleryScreen
@@ -600,7 +610,7 @@ export function apply(ctx: CordisContext): void {
         name: "sidebar.panellist",
         id: "genui-gallery",
         order: 30,
-        label: () => "Gen-UI Gallery",
+        label: () => "Gen-UI 组件画廊",
       },
       GalleryPanelIcon,
     ),
@@ -611,7 +621,7 @@ export function apply(ctx: CordisContext): void {
       {
         name: "main",
         key: "genui-gallery",
-        id: "dsh-plugin-genui/main/gallery",
+        id: "@liuxing7954/dsh-plugin-genui/main/gallery",
       },
       GalleryMainPanel,
     ),
@@ -623,12 +633,12 @@ export function apply(ctx: CordisContext): void {
     if (props.view === "summary") {
       return (
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12.5 }}>
-          Interactive UI blocks, prompt instructions, auto-repair, and web lookups.
+          在对话中内联渲染交互式图表、表格、流程图、计划与表单，支持自动指令注入、失败自动修复与联网检索配置。
         </Text>
       );
     }
     return (
-      <div style={{ padding: 4 }}>
+      <div style={{ padding: 4, ...CRISP_TEXT }}>
         <GenUiSettingsScreen theme={theme} layout={{ compact: false, platform: "web" }} />
       </div>
     );
@@ -638,8 +648,8 @@ export function apply(ctx: CordisContext): void {
     anyCtx.slots.register(
       {
         name: "plugins.bundle.config",
-        key: "dsh-plugin-genui",
-        id: "dsh-plugin-genui/config",
+        key: "@liuxing7954/dsh-plugin-genui",
+        id: "@liuxing7954/dsh-plugin-genui/config",
       },
       BundleConfigView,
     ),
@@ -650,7 +660,7 @@ export function apply(ctx: CordisContext): void {
     anyCtx.slots.register(
       {
         name: "shell.overlay",
-        id: "dsh-plugin-genui/toast",
+        id: "@liuxing7954/dsh-plugin-genui/toast",
       },
       ToastOverlay,
     ),
@@ -661,8 +671,8 @@ export function apply(ctx: CordisContext): void {
     anyCtx.inject(["commandUi", "layout"], (scope: any) =>
       scope.commandUi?.register?.({
         name: "genui-gallery",
-        label: () => "Gen-UI Gallery",
-        description: () => "Browse all Generative UI components",
+        label: () => "Gen-UI 组件画廊",
+        description: () => "浏览全部交互式 UI 组件与实时示例",
         available: () => true,
         ui: {
           kind: "action",

@@ -252,7 +252,33 @@ export interface TextInputProps {
   style?: StyleProp<TextStyle>;
   accessibilityLabel?: string;
   testID?: string;
+  onFocus?: () => void;
+  onBlur?: () => void;
 }
+
+/**
+ * Zero every border longhand so the browser's native inset ring never shows
+ * through in dark mode. Longhands (not `border: none`) keep the React style
+ * object free of shorthands; a caller passing `borderWidth` still overrides
+ * all four sides in `toCssStyle`.
+ */
+export const TEXT_INPUT_CSS_DEFAULTS = {
+  boxSizing: "border-box",
+  outline: "none",
+  backgroundColor: "transparent",
+  fontFamily: "inherit",
+  fontSize: 13,
+  width: "100%",
+  borderTopWidth: 0,
+  borderRightWidth: 0,
+  borderBottomWidth: 0,
+  borderLeftWidth: 0,
+  borderStyle: "solid",
+  borderTopColor: "transparent",
+  borderRightColor: "transparent",
+  borderBottomColor: "transparent",
+  borderLeftColor: "transparent",
+} as const;
 
 export function TextInput({
   value,
@@ -269,15 +295,10 @@ export function TextInput({
   style,
   accessibilityLabel,
   testID,
+  onFocus,
+  onBlur,
 }: TextInputProps) {
-  const css = toCssStyle(style, {
-    boxSizing: "border-box",
-    outline: "none",
-    backgroundColor: "transparent",
-    fontFamily: "inherit",
-    fontSize: 13,
-    width: "100%",
-  });
+  const css = toCssStyle(style, TEXT_INPUT_CSS_DEFAULTS);
 
   if (placeholderTextColor) {
     css.caretColor = css.color;
@@ -295,6 +316,8 @@ export function TextInput({
         aria-label={accessibilityLabel}
         data-testid={testID}
         onChange={(e) => onChangeText?.(e.target.value)}
+        onFocus={onFocus}
+        onBlur={onBlur}
         style={{ ...css, resize: "vertical" }}
       />
     );
@@ -311,6 +334,8 @@ export function TextInput({
       aria-label={accessibilityLabel}
       data-testid={testID}
       onChange={(e) => onChangeText?.(e.target.value)}
+      onFocus={onFocus}
+      onBlur={onBlur}
       onKeyDown={(e) => {
         if (e.key === "Enter" && onSubmitEditing) {
           onSubmitEditing();
@@ -321,9 +346,12 @@ export function TextInput({
   );
 }
 
-export function useRpc<TIn, TOut>(def: RpcDescriptor<TIn, TOut>): (input: TIn) => Promise<TOut> {
+export function useRpc<TIn, TOut>(
+  def: RpcDescriptor<TIn, TOut>,
+): (input: TIn, options?: { signal?: AbortSignal }) => Promise<TOut> {
   return useCallback(
-    (input: TIn) => callGenUiRpc<TIn, TOut>(def.name, input),
+    (input: TIn, options?: { signal?: AbortSignal }) =>
+      callGenUiRpc<TIn, TOut>(def.name, input, options),
     [def.name],
   );
 }
@@ -469,14 +497,16 @@ export function ToastOverlay() {
         <div
           key={item.id}
           style={{
-            padding: "8px 12px",
-            borderRadius: 8,
-            backgroundColor: theme.colors.surface2,
+            maxWidth: 360,
+            padding: "9px 13px",
+            borderRadius: 10,
+            backgroundColor: theme.colors.surface0,
             border: `1px solid ${theme.colors.border}`,
             color: theme.colors.foreground,
-            fontSize: 12,
+            fontSize: 12.5,
+            lineHeight: 1.45,
             fontWeight: 500,
-            boxShadow: "0 4px 14px rgba(0,0,0,0.22)",
+            boxShadow: "0 6px 20px rgba(0,0,0,0.14)",
           }}
         >
           {item.message}
@@ -594,7 +624,7 @@ export function SettingsCard({ children }: { children?: React.ReactNode }) {
   return (
     <View
       style={{
-        borderRadius: 10,
+        borderRadius: 12,
         backgroundColor: theme.colors.surface1,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.border,
@@ -619,6 +649,7 @@ export function SettingsSwitch({
   onValueChange: (next: boolean) => void;
 }) {
   const theme = useDshTheme();
+  const [focused, setFocused] = useState(false);
   return (
     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
       <View style={{ flex: 1, gap: 2 }}>
@@ -631,7 +662,9 @@ export function SettingsSwitch({
         accessibilityRole="switch"
         accessibilityState={{ checked: value }}
         onPress={() => onValueChange(!value)}
-        style={{
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        style={({ hovered }) => ({
           width: 38,
           height: 22,
           borderRadius: 999,
@@ -640,8 +673,13 @@ export function SettingsSwitch({
           alignItems: value ? "flex-end" : "flex-start",
           backgroundColor: value ? theme.colors.accent : theme.colors.surface2,
           borderWidth: StyleSheet.hairlineWidth,
-          borderColor: value ? theme.colors.accent : theme.colors.border,
-        }}
+          borderColor: value
+            ? theme.colors.accent
+            : hovered
+              ? theme.colors.foregroundMuted
+              : theme.colors.border,
+          boxShadow: focused ? `0 0 0 3px ${theme.colors.accent}33` : undefined,
+        })}
       >
         <View
           style={{
@@ -671,6 +709,7 @@ export function SettingsInput({
 }) {
   const theme = useDshTheme();
   const [local, setLocal] = useState(initialValue);
+  const [focused, setFocused] = useState(false);
 
   useEffect(() => {
     setLocal(initialValue);
@@ -685,6 +724,9 @@ export function SettingsInput({
       <TextInput
         value={local}
         placeholder={placeholder}
+        placeholderTextColor={theme.colors.foregroundMuted}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         onChangeText={(txt) => {
           setLocal(txt);
           onChangeText(txt);
@@ -692,12 +734,13 @@ export function SettingsInput({
         style={{
           borderRadius: 8,
           borderWidth: StyleSheet.hairlineWidth,
-          borderColor: theme.colors.border,
+          borderColor: focused ? theme.colors.accent : theme.colors.border,
           backgroundColor: theme.colors.surface0,
           color: theme.colors.foreground,
           paddingHorizontal: 10,
           paddingVertical: 7,
           fontSize: 13,
+          boxShadow: focused ? `0 0 0 3px ${theme.colors.accent}22` : undefined,
         }}
       />
     </View>
@@ -716,19 +759,23 @@ export function SettingsAction({
   onPress: () => void;
 }) {
   const theme = useDshTheme();
+  const [focused, setFocused] = useState(false);
   return (
     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12.5 }}>{label}</Text>
       <Pressable
         disabled={disabled}
         onPress={onPress}
-        style={{
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        style={({ hovered, pressed }) => ({
           paddingHorizontal: 12,
           paddingVertical: 6,
           borderRadius: 7,
           backgroundColor: disabled ? theme.colors.surface2 : theme.colors.accent,
-          opacity: disabled ? 0.6 : 1,
-        }}
+          opacity: disabled ? 0.6 : hovered || pressed ? 0.9 : 1,
+          boxShadow: focused && !disabled ? `0 0 0 3px ${theme.colors.accent}33` : undefined,
+        })}
       >
         <Text
           style={{

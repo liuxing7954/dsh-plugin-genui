@@ -1,6 +1,6 @@
 - insert:
     - id: genui
-      name: 'dsh-plugin-genui'
+      name: '@liuxing7954/dsh-plugin-genui'
       config:
         autoInstructions: true
         autoRepair: true

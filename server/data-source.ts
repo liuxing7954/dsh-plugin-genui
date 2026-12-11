@@ -337,10 +337,13 @@ function resolvePluginRoot(): string {
           cachedPluginRoot = entryDir;
           return entryDir;
         }
-        const directPkg = path.join(entryDir, "node_modules", "dsh-plugin-genui");
-        if (hasGallery(directPkg)) {
-          cachedPluginRoot = directPkg;
-          return directPkg;
+        // Scoped package name first; keep the legacy unscoped path for older installs.
+        for (const pkgName of ["@liuxing7954/dsh-plugin-genui", "dsh-plugin-genui"]) {
+          const directPkg = path.join(entryDir, "node_modules", pkgName);
+          if (hasGallery(directPkg)) {
+            cachedPluginRoot = directPkg;
+            return directPkg;
+          }
         }
       }
     } catch {

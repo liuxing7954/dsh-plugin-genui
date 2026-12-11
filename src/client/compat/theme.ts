@@ -19,32 +19,34 @@ export interface PluginTheme {
   readonly colors: PluginThemeColors;
 }
 
-const DARK_DEFAULTS: PluginThemeColors = {
-  surface0: "#111215",
-  surface1: "#181a1f",
-  surface2: "#22252c",
-  border: "#2e323c",
-  foreground: "#eef1f6",
-  foregroundMuted: "#98a0ad",
-  accent: "#3b82f6",
+/** Verbatim copy of Paseo's `lightTheme` palette. */
+const LIGHT_PALETTE: PluginThemeColors = {
+  surface0: "#ffffff",
+  surface1: "#fafafa",
+  surface2: "#f4f4f5",
+  border: "#e4e4e7",
+  foreground: "#1a1a1e",
+  foregroundMuted: "#71717a",
+  accent: "#20744A",
   accentForeground: "#ffffff",
-  statusSuccess: "#22c55e",
-  statusWarning: "#f59e0b",
-  statusDanger: "#ef4444",
+  statusSuccess: "#3e704a",
+  statusWarning: "#7b5d39",
+  statusDanger: "#9d433b",
 };
 
-const LIGHT_DEFAULTS: PluginThemeColors = {
-  surface0: "#ffffff",
-  surface1: "#f7f8fa",
-  surface2: "#eef0f4",
-  border: "#dcdfe6",
-  foreground: "#16181d",
-  foregroundMuted: "#606774",
-  accent: "#2563eb",
+/** Verbatim copy of Paseo's `darkTheme` palette. */
+const DARK_PALETTE: PluginThemeColors = {
+  surface0: "#181B1A",
+  surface1: "#1E2120",
+  surface2: "#272A29",
+  border: "#2F3534",
+  foreground: "#fafafa",
+  foregroundMuted: "#A1A5A4",
+  accent: "#239956",
   accentForeground: "#ffffff",
-  statusSuccess: "#16a34a",
-  statusWarning: "#d97706",
-  statusDanger: "#dc2626",
+  statusSuccess: "#6cb17b",
+  statusWarning: "#c09664",
+  statusDanger: "#d8847b",
 };
 
 function parseCssColorRgb(value: string): [number, number, number] | null {
@@ -81,78 +83,54 @@ function isDarkColor(color: string): boolean | null {
   return luminance < 0.5;
 }
 
-function contrastOn(accentColor: string, fallback: string): string {
-  const dark = isDarkColor(accentColor);
-  if (dark === null) return fallback;
-  return dark ? "#ffffff" : "#111215";
-}
-
-function detectDarkMode(computedBg: string): boolean {
+function detectDarkMode(): boolean {
   if (typeof document !== "undefined") {
-    const root = document.documentElement;
-    const dataTheme = root.getAttribute("data-theme")?.toLowerCase() ?? "";
-    const cls = root.className?.toLowerCase() ?? "";
-    if (dataTheme.includes("dark") || cls.includes("dark")) return true;
-    if (dataTheme.includes("light") || cls.includes("light")) return false;
+    const elements = [document.documentElement, document.body].filter(
+      (el): el is HTMLElement => Boolean(el),
+    );
+
+    // DSH stamps data-ds-dark-theme on <body> and scopes its --dsw-* tokens there.
+    if (document.body?.hasAttribute("data-ds-dark-theme")) return true;
+
+    const darkSignal = (el: HTMLElement): boolean => {
+      if (el.hasAttribute("data-ds-dark-theme")) return true;
+      const dataTheme = el.getAttribute("data-theme")?.toLowerCase() ?? "";
+      if (dataTheme.includes("dark")) return true;
+      const cls = (el.getAttribute("class") ?? "").toLowerCase();
+      return /(^|\s)dark(-|\s|$)/.test(cls);
+    };
+    const lightSignal = (el: HTMLElement): boolean => {
+      const dataTheme = el.getAttribute("data-theme")?.toLowerCase() ?? "";
+      if (dataTheme.includes("light")) return true;
+      const cls = (el.getAttribute("class") ?? "").toLowerCase();
+      return /(^|\s)light(-|\s|$)/.test(cls);
+    };
+
+    if (elements.some(darkSignal)) return true;
+    if (elements.some(lightSignal)) return false;
+
+    if (typeof getComputedStyle === "function" && document.body) {
+      const styles = getComputedStyle(document.body);
+      const bg =
+        styles.getPropertyValue("--dsw-alias-bg-base").trim() || styles.backgroundColor.trim();
+      const dark = isDarkColor(bg);
+      if (dark !== null) return dark;
+    }
   }
-  const bgDark = isDarkColor(computedBg);
-  if (bgDark !== null) return bgDark;
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     return window.matchMedia("(prefers-color-scheme: dark)").matches;
   }
   return false;
 }
 
-function readToken(styles: CSSStyleDeclaration | null, names: readonly string[], fallback: string): string {
-  if (!styles) return fallback;
-  for (const name of names) {
-    const val = styles.getPropertyValue(name).trim();
-    if (val) return val;
-  }
-  return fallback;
-}
-
 export function resolveDshTheme(): PluginTheme {
-  if (typeof document === "undefined" || typeof getComputedStyle !== "function") {
-    return { mode: "light", colors: LIGHT_DEFAULTS };
+  if (typeof document === "undefined") {
+    return { mode: "light", colors: LIGHT_PALETTE };
   }
-  const styles = getComputedStyle(document.documentElement);
-  const bg = readToken(styles, ["--dsw-alias-bg-base", "--background"], "");
-  const mode: "light" | "dark" = detectDarkMode(bg) ? "dark" : "light";
-  const base = mode === "dark" ? DARK_DEFAULTS : LIGHT_DEFAULTS;
-
-  const surface0 = bg || base.surface0;
-  const surface1 = readToken(styles, ["--dsw-alias-bg-layer-1", "--card"], base.surface1);
-  const surface2 = readToken(styles, ["--dsw-alias-bg-layer-2", "--muted"], base.surface2);
-  const border = readToken(styles, ["--dsw-alias-border-l1", "--dsw-alias-border-l2", "--border"], base.border);
-  const foreground = readToken(styles, ["--dsw-alias-label-primary", "--foreground"], base.foreground);
-  const foregroundMuted = readToken(
-    styles,
-    ["--dsw-alias-label-secondary", "--dsw-alias-label-tertiary", "--muted-foreground"],
-    base.foregroundMuted,
-  );
-  const accent = readToken(styles, ["--dsw-alias-brand-primary", "--primary"], base.accent);
-  const accentForeground = contrastOn(accent, base.accentForeground);
-  const statusSuccess = readToken(styles, ["--dsw-alias-state-success-primary"], base.statusSuccess);
-  const statusWarning = readToken(styles, ["--dsw-alias-state-warn-primary"], base.statusWarning);
-  const statusDanger = readToken(styles, ["--dsw-alias-state-error-primary"], base.statusDanger);
-
-  return {
-    mode,
-    colors: {
-      surface0,
-      surface1,
-      surface2,
-      border,
-      foreground,
-      foregroundMuted,
-      accent,
-      accentForeground,
-      statusSuccess,
-      statusWarning,
-      statusDanger,
-    },
-  };
+  const mode: "light" | "dark" = detectDarkMode() ? "dark" : "light";
+  // Paseo's own palettes, not DSH's near-white --dsw-alias-bg-layer-* values:
+  // cards, tables, buttons and badges must read exactly like the Paseo originals.
+  return { mode, colors: mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE };
 }
 
 export function useDshTheme(): PluginTheme {
@@ -166,15 +144,10 @@ export function useDshTheme(): PluginTheme {
     const observer = new MutationObserver(() => {
       refresh();
     });
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class", "data-theme", "style"],
-    });
+    const filter = ["class", "data-theme", "data-ds-dark-theme", "style"];
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: filter });
     if (document.body) {
-      observer.observe(document.body, {
-        attributes: true,
-        attributeFilter: ["class", "data-theme", "style"],
-      });
+      observer.observe(document.body, { attributes: true, attributeFilter: filter });
     }
 
     const mq = typeof window !== "undefined" && typeof window.matchMedia === "function"

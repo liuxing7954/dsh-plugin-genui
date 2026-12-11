@@ -13,7 +13,60 @@ const IMAGE_TTL_MS = 7 * DAY_MS;
 const FOUND_TTL_MS = 30 * DAY_MS;
 const MISS_TTL_MS = DAY_MS;
 const GEOCODE_SPACING_MS = 1_100;
+const TILE_TIMEOUT_MS = 6_000;
 export const MAX_TILE_ZOOM = 19;
+
+/** Image types a tile server may answer with. */
+const TILE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+/** Amap answers overseas tiles with a ~180-byte blank png, not an error. */
+const BLANK_TILE_BYTES = 512;
+
+interface TileSource {
+  readonly id: string;
+  /** Domestic CDNs answer directly; only the overseas fallback uses a proxy. */
+  readonly directOnly: boolean;
+  /** When set, the source is only asked for tiles this predicate accepts. */
+  applies?(z: number, x: number, y: number): boolean;
+  url(z: number, x: number, y: number): string;
+}
+
+/** Mainland China plus its islands; Amap has no useful tiles outside it. */
+const CHINA_BOUNDS = { west: 73, east: 135.5, south: 17.5, north: 54.5 } as const;
+
+function insideChina(z: number, x: number, y: number): boolean {
+  const span = 2 ** z;
+  const lng = ((x + 0.5) / span) * 360 - 180;
+  const lat = (Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 0.5)) / span))) * 180) / Math.PI;
+  return (
+    lng >= CHINA_BOUNDS.west &&
+    lng <= CHINA_BOUNDS.east &&
+    lat >= CHINA_BOUNDS.south &&
+    lat <= CHINA_BOUNDS.north
+  );
+}
+
+/**
+ * Amap's Chinese standard tiles first (mainland direct is ~50 ms and carries
+ * Chinese labels), OpenStreetMap as the fallback for the rest of the world.
+ */
+const TILE_SOURCES: readonly TileSource[] = [
+  {
+    id: "amap",
+    directOnly: true,
+    applies: insideChina,
+    url: (z, x, y) =>
+      `https://webrd0${((x + y) % 4) + 1}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=${x}&y=${y}&z=${z}`,
+  },
+  {
+    id: "osm",
+    directOnly: false,
+    url: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+  },
+];
+
+function isTileMime(mime: string | null): mime is (typeof TILE_MIME_TYPES)[number] {
+  return mime !== null && (TILE_MIME_TYPES as readonly string[]).includes(mime);
+}
 
 export type WebFailure = { readonly ok: false; readonly error: string; readonly off?: boolean };
 export type WebImage = { readonly ok: true; readonly dataUrl: string } | WebFailure;
@@ -101,7 +154,7 @@ export function createWebLookups(isEnabled: () => Promise<boolean>, isOnSync: ()
   }
 
   const images = limiter(4);
-  const tiles = limiter(2);
+  const tiles = limiter(4);
   const api = limiter(2);
   let nextGeocodeAt = 0;
 
@@ -113,7 +166,7 @@ export function createWebLookups(isEnabled: () => Promise<boolean>, isOnSync: ()
   const jsonRequest: GetOptions = {
     accept: "application/json",
     maxBytes: 2 * 1024 * 1024,
-    timeoutMs: 15_000,
+    timeoutMs: 10_000,
   };
 
   async function image(input: string): Promise<WebImage> {
@@ -207,40 +260,72 @@ export function createWebLookups(isEnabled: () => Promise<boolean>, isOnSync: ()
     });
   }
 
+  function storedMime(meta: Record<string, unknown>): string {
+    const value = meta.mime;
+    return typeof value === "string" && isTileMime(value) ? value : "image/png";
+  }
+
+  function staleTile(hit: CacheEntry, meta: Record<string, unknown>): WebImage {
+    return { ok: true, dataUrl: dataUrl(storedMime(meta), hit.body) };
+  }
+
   async function tile(z: number, x: number, y: number): Promise<WebImage> {
     if (!(await isEnabled())) return OFF;
     const span = 2 ** z;
     if (![z, x, y].every(Number.isInteger) || z < 0 || z > MAX_TILE_ZOOM || x < 0 || y < 0 || x >= span || y >= span) {
       return { ok: false, error: "no such tile" };
     }
-    const key = `tile:${z}/${x}/${y}`;
+    const key = `tile:v2:${z}/${x}/${y}`;
     return once(key, async (): Promise<WebImage> => {
       const hit = cached(key);
       const meta = hit === null ? {} : metaOf(hit);
-      if (hit !== null && !hit.expired) return { ok: true, dataUrl: dataUrl("image/png", hit.body) };
-      const validators: Record<string, string> = {};
-      if (hit !== null && typeof meta.etag === "string") validators["if-none-match"] = meta.etag;
-      if (hit !== null && typeof meta.lastModified === "string") validators["if-modified-since"] = meta.lastModified;
-      const fetched = await tiles(() =>
-        safeGet(`https://tile.openstreetmap.org/${z}/${x}/${y}.png`, {
-          accept: "image/png",
-          maxBytes: 1024 * 1024,
-          timeoutMs: 15_000,
-          headers: validators,
-        }),
-      );
-      if (!fetched.ok) return hit !== null ? { ok: true, dataUrl: dataUrl("image/png", hit.body) } : fetched;
-      if (fetched.status === 304 && hit !== null) {
-        store(() => cache.renew(key, hit.meta, TILE_TTL_MS));
-        return { ok: true, dataUrl: dataUrl("image/png", hit.body) };
+      if (hit !== null && !hit.expired) {
+        return { ok: true, dataUrl: dataUrl(storedMime(meta), hit.body) };
       }
-      if (sniffImage(fetched.body) !== "image/png") {
-        return { ok: false, error: "the tile server sent something other than a png" };
+      let lastError = "no tile server answered";
+      for (const [index, source] of TILE_SOURCES.entries()) {
+        if (source.applies !== undefined && !source.applies(z, x, y)) continue;
+        const validators: Record<string, string> = {};
+        // A validator from one tile server means nothing to another.
+        if (hit !== null && meta.source === source.id) {
+          if (typeof meta.etag === "string") validators["if-none-match"] = meta.etag;
+          if (typeof meta.lastModified === "string") validators["if-modified-since"] = meta.lastModified;
+        }
+        const fetched = await tiles(() =>
+          safeGet(source.url(z, x, y), {
+            accept: "image/png,image/jpeg,image/webp",
+            maxBytes: 1024 * 1024,
+            timeoutMs: TILE_TIMEOUT_MS,
+            headers: validators,
+            directOnly: source.directOnly,
+          }),
+        );
+        if (!fetched.ok) {
+          lastError = fetched.error;
+          continue;
+        }
+        if (fetched.status === 304 && hit !== null) {
+          store(() => cache.renew(key, hit.meta, TILE_TTL_MS));
+          return staleTile(hit, meta);
+        }
+        const mime = sniffImage(fetched.body);
+        if (!isTileMime(mime)) {
+          lastError = "the tile server sent something that is not a png, jpeg or webp image";
+          continue;
+        }
+        // A blank tile is a miss, not an answer: let the next source draw it.
+        if (index < TILE_SOURCES.length - 1 && fetched.body.length < BLANK_TILE_BYTES) {
+          lastError = "the tile server returned an empty tile";
+          continue;
+        }
+        const etag = fetched.headers.etag;
+        const lastModified = fetched.headers["last-modified"];
+        store(() =>
+          cache.put(key, fetched.body, JSON.stringify({ mime, etag, lastModified, source: source.id }), TILE_TTL_MS),
+        );
+        return { ok: true, dataUrl: dataUrl(mime, fetched.body) };
       }
-      const etag = fetched.headers.etag;
-      const lastModified = fetched.headers["last-modified"];
-      store(() => cache.put(key, fetched.body, JSON.stringify({ etag, lastModified }), TILE_TTL_MS));
-      return { ok: true, dataUrl: dataUrl("image/png", fetched.body) };
+      return hit !== null ? staleTile(hit, meta) : { ok: false, error: lastError };
     });
   }
 

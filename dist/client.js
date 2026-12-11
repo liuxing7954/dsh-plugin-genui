@@ -2,7 +2,7 @@
 (() => {
   const __GENUI_MODULE_URL__ = typeof document !== "undefined" ? document.currentScript?.src : undefined;
   window.__ModuleLoader__.load({
-    id: "dsh-plugin-genui",
+    id: "@liuxing7954/dsh-plugin-genui",
     factory: (require) => {
       "use strict";
       const module = { exports: {} };
@@ -1507,6 +1507,94 @@ var genuiSettings = {
 
 // src/client/compat/rpc-client.ts
 var RPC_TIMEOUT_MS = 3e4;
+var SLOW_CHANNEL_LIMIT = 2;
+var FAST_CHANNEL_LIMIT = 4;
+function abortError(message = "the request was cancelled") {
+  const error = new Error(message);
+  error.name = "AbortError";
+  return error;
+}
+function createLimiter(max) {
+  const limit = Math.max(1, Math.floor(max));
+  let active = 0;
+  const queue = [];
+  const pump = () => {
+    while (active < limit && queue.length > 0) {
+      const begin = queue.shift();
+      if (begin === void 0) break;
+      active += 1;
+      begin();
+    }
+  };
+  const run = (task, signal) => new Promise((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(abortError());
+      return;
+    }
+    const controller = new AbortController();
+    let settled = false;
+    let holdsSlot = false;
+    let listener = null;
+    const finish3 = (apply2) => {
+      if (settled) return;
+      settled = true;
+      if (listener !== null) signal?.removeEventListener("abort", listener);
+      if (holdsSlot) {
+        holdsSlot = false;
+        active -= 1;
+      }
+      apply2();
+      pump();
+    };
+    const begin = () => {
+      holdsSlot = true;
+      if (listener !== null) {
+        signal?.removeEventListener("abort", listener);
+        listener = null;
+      }
+      if (signal?.aborted === true) {
+        finish3(() => reject(abortError()));
+        return;
+      }
+      if (signal !== void 0) {
+        listener = () => controller.abort();
+        signal.addEventListener("abort", listener, { once: true });
+      }
+      void Promise.resolve().then(() => task(controller.signal)).then(
+        (value) => finish3(() => resolve(value)),
+        (cause) => finish3(() => reject(cause))
+      );
+    };
+    if (signal !== void 0) {
+      listener = () => {
+        const index = queue.indexOf(begin);
+        if (index >= 0) queue.splice(index, 1);
+        finish3(() => reject(abortError()));
+      };
+      signal.addEventListener("abort", listener, { once: true });
+    }
+    queue.push(begin);
+    pump();
+  });
+  return {
+    limit,
+    get active() {
+      return active;
+    },
+    get waiting() {
+      return queue.length;
+    },
+    run
+  };
+}
+var slowLimiter = createLimiter(SLOW_CHANNEL_LIMIT);
+var fastLimiter = createLimiter(FAST_CHANNEL_LIMIT);
+function rpcChannel(method) {
+  return method.startsWith("genui.web_") ? "slow" : "fast";
+}
+function channelLimiter(method) {
+  return rpcChannel(method) === "slow" ? slowLimiter : fastLimiter;
+}
 function apiUrl(p) {
   try {
     const loc = typeof window !== "undefined" && window.location?.href ? window.location.href : "http://localhost/";
@@ -1532,42 +1620,187 @@ function apiUrl(p) {
     return p;
   }
 }
-async function callGenUiRpc(method, input) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
-  try {
-    const response = await fetch(apiUrl("/genui/api"), {
-      method: "POST",
-      cache: "no-store",
-      credentials: "same-origin",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({ method, input }),
-      signal: controller.signal
-    });
-    const text4 = await response.text().catch(() => "");
-    let parsed = null;
-    if (text4) {
-      try {
-        parsed = JSON.parse(text4);
-      } catch {
-        parsed = null;
-      }
-    }
-    if (!response.ok || !parsed || parsed.ok !== true) {
-      const message = parsed?.error || (text4 && text4.length < 240 ? text4 : "") || `RPC ${method} failed with HTTP ${response.status}`;
-      throw new Error(message);
-    }
-    return parsed.data;
-  } finally {
-    clearTimeout(timer);
+function forwardAbort(from, to) {
+  if (from === void 0) return () => void 0;
+  if (from.aborted) {
+    to.abort();
+    return () => void 0;
   }
+  const forward = () => to.abort();
+  from.addEventListener("abort", forward, { once: true });
+  return () => from.removeEventListener("abort", forward);
+}
+async function callGenUiRpc(method, input, options) {
+  const outer = options?.signal;
+  if (outer?.aborted === true) throw abortError();
+  const limiter = channelLimiter(method);
+  return limiter.run(async (slotSignal) => {
+    const controller = new AbortController();
+    const unlinkOuter = forwardAbort(outer, controller);
+    const unlinkSlot = forwardAbort(slotSignal, controller);
+    const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
+    try {
+      const response = await fetch(apiUrl("/genui/api"), {
+        method: "POST",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ method, input }),
+        signal: controller.signal
+      });
+      const text4 = await response.text().catch(() => "");
+      let parsed = null;
+      if (text4) {
+        try {
+          parsed = JSON.parse(text4);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (!response.ok || !parsed || parsed.ok !== true) {
+        const message = parsed?.error || (text4 && text4.length < 240 ? text4 : "") || `RPC ${method} failed with HTTP ${response.status}`;
+        throw new Error(message);
+      }
+      return parsed.data;
+    } finally {
+      clearTimeout(timer);
+      unlinkOuter();
+      unlinkSlot();
+    }
+  }, outer);
 }
 
 // src/client/compat/rn-web.tsx
-var import_react4 = require("react");
+var import_react5 = require("react");
 var import_react_dom = require("react-dom");
+
+// src/client/compat/theme.ts
+var import_react4 = require("react");
+var LIGHT_PALETTE = {
+  surface0: "#ffffff",
+  surface1: "#fafafa",
+  surface2: "#f4f4f5",
+  border: "#e4e4e7",
+  foreground: "#1a1a1e",
+  foregroundMuted: "#71717a",
+  accent: "#20744A",
+  accentForeground: "#ffffff",
+  statusSuccess: "#3e704a",
+  statusWarning: "#7b5d39",
+  statusDanger: "#9d433b"
+};
+var DARK_PALETTE = {
+  surface0: "#181B1A",
+  surface1: "#1E2120",
+  surface2: "#272A29",
+  border: "#2F3534",
+  foreground: "#fafafa",
+  foregroundMuted: "#A1A5A4",
+  accent: "#239956",
+  accentForeground: "#ffffff",
+  statusSuccess: "#6cb17b",
+  statusWarning: "#c09664",
+  statusDanger: "#d8847b"
+};
+function parseCssColorRgb(value) {
+  const s = value.trim();
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(s);
+  if (hex) {
+    const raw = hex[1];
+    if (raw.length === 3 || raw.length === 4) {
+      return [
+        parseInt(raw[0] + raw[0], 16),
+        parseInt(raw[1] + raw[1], 16),
+        parseInt(raw[2] + raw[2], 16)
+      ];
+    }
+    if (raw.length === 6 || raw.length === 8) {
+      return [
+        parseInt(raw.slice(0, 2), 16),
+        parseInt(raw.slice(2, 4), 16),
+        parseInt(raw.slice(4, 6), 16)
+      ];
+    }
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i.exec(s);
+  if (rgb) {
+    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  }
+  return null;
+}
+function isDarkColor(color) {
+  const rgb = parseCssColorRgb(color);
+  if (!rgb) return null;
+  const luminance = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+  return luminance < 0.5;
+}
+function detectDarkMode() {
+  if (typeof document !== "undefined") {
+    const elements = [document.documentElement, document.body].filter(
+      (el) => Boolean(el)
+    );
+    if (document.body?.hasAttribute("data-ds-dark-theme")) return true;
+    const darkSignal = (el) => {
+      if (el.hasAttribute("data-ds-dark-theme")) return true;
+      const dataTheme = el.getAttribute("data-theme")?.toLowerCase() ?? "";
+      if (dataTheme.includes("dark")) return true;
+      const cls = (el.getAttribute("class") ?? "").toLowerCase();
+      return /(^|\s)dark(-|\s|$)/.test(cls);
+    };
+    const lightSignal = (el) => {
+      const dataTheme = el.getAttribute("data-theme")?.toLowerCase() ?? "";
+      if (dataTheme.includes("light")) return true;
+      const cls = (el.getAttribute("class") ?? "").toLowerCase();
+      return /(^|\s)light(-|\s|$)/.test(cls);
+    };
+    if (elements.some(darkSignal)) return true;
+    if (elements.some(lightSignal)) return false;
+    if (typeof getComputedStyle === "function" && document.body) {
+      const styles2 = getComputedStyle(document.body);
+      const bg = styles2.getPropertyValue("--dsw-alias-bg-base").trim() || styles2.backgroundColor.trim();
+      const dark = isDarkColor(bg);
+      if (dark !== null) return dark;
+    }
+  }
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+  return false;
+}
+function resolveDshTheme() {
+  if (typeof document === "undefined") {
+    return { mode: "light", colors: LIGHT_PALETTE };
+  }
+  const mode = detectDarkMode() ? "dark" : "light";
+  return { mode, colors: mode === "dark" ? DARK_PALETTE : LIGHT_PALETTE };
+}
+function useDshTheme() {
+  const [theme, setTheme] = (0, import_react4.useState)(() => resolveDshTheme());
+  (0, import_react4.useEffect)(() => {
+    if (typeof document === "undefined") return;
+    const refresh = () => setTheme(resolveDshTheme());
+    refresh();
+    const observer = new MutationObserver(() => {
+      refresh();
+    });
+    const filter = ["class", "data-theme", "data-ds-dark-theme", "style"];
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: filter });
+    if (document.body) {
+      observer.observe(document.body, { attributes: true, attributeFilter: filter });
+    }
+    const mq = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+    mq?.addEventListener?.("change", refresh);
+    return () => {
+      observer.disconnect();
+      mq?.removeEventListener?.("change", refresh);
+    };
+  }, []);
+  return theme;
+}
+
+// src/client/compat/rn-web.tsx
 var import_jsx_runtime = require("react/jsx-runtime");
 var Platform = {
   OS: "web",
@@ -1585,19 +1818,70 @@ function flattenStyle(input) {
   }
   return out;
 }
-var BORDER_WIDTH_KEYS = /* @__PURE__ */ new Set([
-  "borderWidth",
-  "borderTopWidth",
-  "borderBottomWidth",
-  "borderLeftWidth",
-  "borderRightWidth",
-  "borderStartWidth",
-  "borderEndWidth"
-]);
+var BORDER_SIDES = ["Top", "Right", "Bottom", "Left"];
+var MONOSPACE_STACK = 'var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace)';
+function transformArrayToCss(value) {
+  const parts = [];
+  const length = (raw, unit) => {
+    if (typeof raw === "number" && Number.isFinite(raw)) return `${raw}${unit}`;
+    if (typeof raw === "string" && /^-?\d*\.?\d+[a-z%]*$/i.test(raw.trim())) return raw.trim();
+    return null;
+  };
+  const amount = (raw) => typeof raw === "number" && Number.isFinite(raw) ? String(raw) : null;
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    for (const [op, raw] of Object.entries(entry)) {
+      switch (op) {
+        case "rotate":
+        case "rotateX":
+        case "rotateY":
+        case "rotateZ":
+        case "skewX":
+        case "skewY": {
+          const v = length(raw, "deg");
+          if (v) parts.push(`${op}(${v})`);
+          break;
+        }
+        case "scale":
+        case "scaleX":
+        case "scaleY":
+        case "scaleZ": {
+          const v = amount(raw);
+          if (v) parts.push(`${op}(${v})`);
+          break;
+        }
+        case "translateX":
+        case "translateY":
+        case "translateZ": {
+          const v = length(raw, "px");
+          if (v) parts.push(`${op}(${v})`);
+          break;
+        }
+        case "translate": {
+          const v = length(raw, "px");
+          if (v) parts.push(`translate(${v}, ${v})`);
+          break;
+        }
+        case "perspective": {
+          const v = length(raw, "px");
+          if (v) parts.push(`perspective(${v})`);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+  }
+  return parts.length > 0 ? parts.join(" ") : void 0;
+}
 function toCssStyle(input, defaults) {
   const flat = flattenStyle(input);
   const css = defaults ? { ...defaults } : {};
-  let hasBorderWidth = false;
+  let widthAll;
+  let colorAll;
+  let borderStyle;
+  const widths = {};
+  const colors = {};
   for (const [key, value] of Object.entries(flat)) {
     if (value === void 0 || value === null) continue;
     switch (key) {
@@ -1629,13 +1913,44 @@ function toCssStyle(input, defaults) {
       case "marginEnd":
         css.marginInlineEnd = value;
         break;
+      case "borderWidth":
+        widthAll = value;
+        break;
+      case "borderTopWidth":
+      case "borderRightWidth":
+      case "borderBottomWidth":
+      case "borderLeftWidth":
+        widths[key.slice(6, -5)] = value;
+        break;
       case "borderStartWidth":
-        css.borderInlineStartWidth = value;
-        if (Number(value) > 0) hasBorderWidth = true;
+        widths.Left = value;
         break;
       case "borderEndWidth":
-        css.borderInlineEndWidth = value;
-        if (Number(value) > 0) hasBorderWidth = true;
+        widths.Right = value;
+        break;
+      case "borderColor":
+        colorAll = value;
+        break;
+      case "borderTopColor":
+      case "borderRightColor":
+      case "borderBottomColor":
+      case "borderLeftColor":
+        colors[key.slice(6, -5)] = value;
+        break;
+      case "borderStyle":
+        borderStyle = value;
+        break;
+      case "fontFamily":
+        css.fontFamily = value === "monospace" ? MONOSPACE_STACK : value;
+        break;
+      case "textDecorationLine":
+        css.textDecorationLine = value;
+        if (typeof value === "string" && value.includes("underline")) {
+          css.textUnderlineOffset = "2px";
+        }
+        break;
+      case "transform":
+        css.transform = Array.isArray(value) ? transformArrayToCss(value) : value;
         break;
       case "lineHeight":
         css.lineHeight = typeof value === "number" ? `${value}px` : value;
@@ -1658,14 +1973,28 @@ function toCssStyle(input, defaults) {
         break;
       default:
         css[key] = value;
-        if (BORDER_WIDTH_KEYS.has(key) && Number(value) > 0) {
-          hasBorderWidth = true;
-        }
         break;
     }
   }
-  if (hasBorderWidth && css.borderStyle === void 0) {
-    css.borderStyle = "solid";
+  delete css.borderWidth;
+  delete css.borderColor;
+  const declaredWidths = [widthAll, ...Object.values(widths)].filter((w) => w !== void 0 && w !== null);
+  const visible = declaredWidths.some((w) => Number(w) > 0);
+  if (visible) {
+    const baseWidth = widthAll ?? 0;
+    const baseColor = colorAll ?? "transparent";
+    for (const side of BORDER_SIDES) {
+      css[`border${side}Width`] = widths[side] !== void 0 ? widths[side] : baseWidth;
+      css[`border${side}Color`] = colors[side] !== void 0 ? colors[side] : baseColor;
+    }
+    css.borderStyle = borderStyle ?? "solid";
+  } else if (declaredWidths.length > 0) {
+    const baseColor = colorAll ?? "transparent";
+    for (const side of BORDER_SIDES) {
+      css[`border${side}Width`] = widths[side] !== void 0 ? widths[side] : 0;
+      css[`border${side}Color`] = colors[side] !== void 0 ? colors[side] : baseColor;
+    }
+    if (borderStyle !== void 0) css.borderStyle = borderStyle;
   }
   return css;
 }
@@ -1685,7 +2014,7 @@ var StyleSheet = {
   },
   flatten: flattenStyle
 };
-var View = (0, import_react4.forwardRef)(function View2({
+var View = (0, import_react5.forwardRef)(function View2({
   style,
   testID,
   onLayout,
@@ -1696,8 +2025,8 @@ var View = (0, import_react4.forwardRef)(function View2({
   children: children3,
   ...rest
 }, forwardedRef) {
-  const innerRef = (0, import_react4.useRef)(null);
-  const setRef = (0, import_react4.useCallback)(
+  const innerRef = (0, import_react5.useRef)(null);
+  const setRef = (0, import_react5.useCallback)(
     (node) => {
       innerRef.current = node;
       if (typeof forwardedRef === "function") forwardedRef(node);
@@ -1705,9 +2034,9 @@ var View = (0, import_react4.forwardRef)(function View2({
     },
     [forwardedRef]
   );
-  const onLayoutRef = (0, import_react4.useRef)(onLayout);
+  const onLayoutRef = (0, import_react5.useRef)(onLayout);
   onLayoutRef.current = onLayout;
-  (0, import_react4.useEffect)(() => {
+  (0, import_react5.useEffect)(() => {
     const el = innerRef.current;
     if (!el || !onLayoutRef.current) return;
     const emit = () => {
@@ -1777,6 +2106,8 @@ function Text({
     overflowWrap: "anywhere",
     userSelect: selectable === false ? "none" : "text",
     cursor: onPress ? "pointer" : void 0,
+    WebkitFontSmoothing: "antialiased",
+    MozOsxFontSmoothing: "grayscale",
     ...clampStyle
   });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -1806,8 +2137,8 @@ function Pressable({
   children: children3,
   ...rest
 }) {
-  const [pressed, setPressed] = (0, import_react4.useState)(false);
-  const [hovered, setHovered] = (0, import_react4.useState)(false);
+  const [pressed, setPressed] = (0, import_react5.useState)(false);
+  const [hovered, setHovered] = (0, import_react5.useState)(false);
   const isDisabled = disabled || Boolean(accessibilityState?.disabled);
   const resolvedStyle = typeof style === "function" ? style({ pressed, hovered }) : style;
   const resolvedChildren = typeof children3 === "function" ? children3({ pressed, hovered }) : children3;
@@ -1816,8 +2147,12 @@ function Pressable({
     flexDirection: "column",
     boxSizing: "border-box",
     cursor: isDisabled ? "default" : "pointer",
-    userSelect: "none"
+    userSelect: "none",
+    transition: "background-color 120ms ease, border-color 120ms ease, opacity 120ms ease"
   });
+  if (!isDisabled && hovered && typeof style !== "function" && css.opacity === void 0) {
+    css.opacity = 0.92;
+  }
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
     "div",
     {
@@ -1863,7 +2198,7 @@ function Pressable({
     }
   );
 }
-var ScrollView = (0, import_react4.forwardRef)(function ScrollView2({
+var ScrollView = (0, import_react5.forwardRef)(function ScrollView2({
   style,
   contentContainerStyle,
   horizontal: horizontal2 = false,
@@ -1877,8 +2212,8 @@ var ScrollView = (0, import_react4.forwardRef)(function ScrollView2({
   children: children3,
   ...rest
 }, forwardedRef) {
-  const innerRef = (0, import_react4.useRef)(null);
-  const setRef = (0, import_react4.useCallback)(
+  const innerRef = (0, import_react5.useRef)(null);
+  const setRef = (0, import_react5.useCallback)(
     (node) => {
       innerRef.current = node;
       if (typeof forwardedRef === "function") forwardedRef(node);
@@ -1886,9 +2221,9 @@ var ScrollView = (0, import_react4.forwardRef)(function ScrollView2({
     },
     [forwardedRef]
   );
-  const onLayoutRef = (0, import_react4.useRef)(onLayout);
+  const onLayoutRef = (0, import_react5.useRef)(onLayout);
   onLayoutRef.current = onLayout;
-  (0, import_react4.useEffect)(() => {
+  (0, import_react5.useEffect)(() => {
     const el = innerRef.current;
     if (!el || !onLayoutRef.current) return;
     const emit = () => {
@@ -1991,11 +2326,12 @@ function ModalBase({
   children: children3
 }) {
   const isOpen = visible ?? open ?? false;
-  const close = (0, import_react4.useCallback)(() => {
+  const { colors } = resolveDshTheme();
+  const close = (0, import_react5.useCallback)(() => {
     onRequestClose?.();
     onOpenChange?.(false);
   }, [onRequestClose, onOpenChange]);
-  (0, import_react4.useEffect)(() => {
+  (0, import_react5.useEffect)(() => {
     if (!isOpen) return;
     const onKeyDown = (e) => {
       if (e.key === "Escape") close();
@@ -2034,10 +2370,10 @@ function ModalBase({
                 display: "flex",
                 flexDirection: "column",
                 borderRadius: 12,
-                backgroundColor: "var(--dsw-alias-bg-layer-1, #181a1f)",
-                border: "1px solid var(--dsw-alias-border-l1, #2e323c)",
-                color: "var(--dsw-alias-label-primary, #eef1f6)",
-                boxShadow: "0 16px 44px rgba(0, 0, 0, 0.4)",
+                backgroundColor: colors.surface1,
+                border: `1px solid ${colors.border}`,
+                color: colors.foreground,
+                boxShadow: "0 16px 44px rgba(0, 0, 0, 0.28)",
                 overflow: "hidden"
               },
               children: [
@@ -2050,7 +2386,7 @@ function ModalBase({
                       justifyContent: "space-between",
                       gap: 10,
                       padding: "12px 16px",
-                      borderBottom: "1px solid var(--dsw-alias-border-l1, #2e323c)"
+                      borderBottom: `1px solid ${colors.border}`
                     },
                     children: [
                       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 600 }, children: [
@@ -2066,7 +2402,7 @@ function ModalBase({
                           style: {
                             border: "none",
                             background: "transparent",
-                            color: "var(--dsw-alias-label-secondary, #98a0ad)",
+                            color: colors.foregroundMuted,
                             cursor: "pointer",
                             fontSize: 16,
                             lineHeight: 1,
@@ -2097,7 +2433,7 @@ function ModalBase({
           zIndex: 9999,
           display: "flex",
           flexDirection: "column",
-          backgroundColor: transparent ? "rgba(0, 0, 0, 0.55)" : "var(--dsw-alias-bg-base, #111215)"
+          backgroundColor: transparent ? "rgba(0, 0, 0, 0.55)" : colors.surface0
         },
         children: children3
       }
@@ -2117,171 +2453,14 @@ function useWindowDimensions() {
     scale: window.devicePixelRatio || 1,
     fontScale: 1
   } : { width: 1280, height: 800, scale: 1, fontScale: 1 };
-  const [dims, setDims] = (0, import_react4.useState)(read);
-  (0, import_react4.useEffect)(() => {
+  const [dims, setDims] = (0, import_react5.useState)(read);
+  (0, import_react5.useEffect)(() => {
     if (typeof window === "undefined") return;
     const onResize = () => setDims(read());
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
   return dims;
-}
-
-// src/client/compat/theme.ts
-var import_react5 = require("react");
-var DARK_DEFAULTS = {
-  surface0: "#111215",
-  surface1: "#181a1f",
-  surface2: "#22252c",
-  border: "#2e323c",
-  foreground: "#eef1f6",
-  foregroundMuted: "#98a0ad",
-  accent: "#3b82f6",
-  accentForeground: "#ffffff",
-  statusSuccess: "#22c55e",
-  statusWarning: "#f59e0b",
-  statusDanger: "#ef4444"
-};
-var LIGHT_DEFAULTS = {
-  surface0: "#ffffff",
-  surface1: "#f7f8fa",
-  surface2: "#eef0f4",
-  border: "#dcdfe6",
-  foreground: "#16181d",
-  foregroundMuted: "#606774",
-  accent: "#2563eb",
-  accentForeground: "#ffffff",
-  statusSuccess: "#16a34a",
-  statusWarning: "#d97706",
-  statusDanger: "#dc2626"
-};
-function parseCssColorRgb(value) {
-  const s = value.trim();
-  const hex = /^#([0-9a-f]{3,8})$/i.exec(s);
-  if (hex) {
-    const raw = hex[1];
-    if (raw.length === 3 || raw.length === 4) {
-      return [
-        parseInt(raw[0] + raw[0], 16),
-        parseInt(raw[1] + raw[1], 16),
-        parseInt(raw[2] + raw[2], 16)
-      ];
-    }
-    if (raw.length === 6 || raw.length === 8) {
-      return [
-        parseInt(raw.slice(0, 2), 16),
-        parseInt(raw.slice(2, 4), 16),
-        parseInt(raw.slice(4, 6), 16)
-      ];
-    }
-  }
-  const rgb = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i.exec(s);
-  if (rgb) {
-    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
-  }
-  return null;
-}
-function isDarkColor(color) {
-  const rgb = parseCssColorRgb(color);
-  if (!rgb) return null;
-  const luminance = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
-  return luminance < 0.5;
-}
-function contrastOn(accentColor, fallback) {
-  const dark = isDarkColor(accentColor);
-  if (dark === null) return fallback;
-  return dark ? "#ffffff" : "#111215";
-}
-function detectDarkMode(computedBg) {
-  if (typeof document !== "undefined") {
-    const root = document.documentElement;
-    const dataTheme = root.getAttribute("data-theme")?.toLowerCase() ?? "";
-    const cls = root.className?.toLowerCase() ?? "";
-    if (dataTheme.includes("dark") || cls.includes("dark")) return true;
-    if (dataTheme.includes("light") || cls.includes("light")) return false;
-  }
-  const bgDark = isDarkColor(computedBg);
-  if (bgDark !== null) return bgDark;
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
-  }
-  return false;
-}
-function readToken(styles2, names, fallback) {
-  if (!styles2) return fallback;
-  for (const name2 of names) {
-    const val = styles2.getPropertyValue(name2).trim();
-    if (val) return val;
-  }
-  return fallback;
-}
-function resolveDshTheme() {
-  if (typeof document === "undefined" || typeof getComputedStyle !== "function") {
-    return { mode: "light", colors: LIGHT_DEFAULTS };
-  }
-  const styles2 = getComputedStyle(document.documentElement);
-  const bg = readToken(styles2, ["--dsw-alias-bg-base", "--background"], "");
-  const mode = detectDarkMode(bg) ? "dark" : "light";
-  const base = mode === "dark" ? DARK_DEFAULTS : LIGHT_DEFAULTS;
-  const surface0 = bg || base.surface0;
-  const surface1 = readToken(styles2, ["--dsw-alias-bg-layer-1", "--card"], base.surface1);
-  const surface2 = readToken(styles2, ["--dsw-alias-bg-layer-2", "--muted"], base.surface2);
-  const border = readToken(styles2, ["--dsw-alias-border-l1", "--dsw-alias-border-l2", "--border"], base.border);
-  const foreground = readToken(styles2, ["--dsw-alias-label-primary", "--foreground"], base.foreground);
-  const foregroundMuted = readToken(
-    styles2,
-    ["--dsw-alias-label-secondary", "--dsw-alias-label-tertiary", "--muted-foreground"],
-    base.foregroundMuted
-  );
-  const accent = readToken(styles2, ["--dsw-alias-brand-primary", "--primary"], base.accent);
-  const accentForeground = contrastOn(accent, base.accentForeground);
-  const statusSuccess = readToken(styles2, ["--dsw-alias-state-success-primary"], base.statusSuccess);
-  const statusWarning = readToken(styles2, ["--dsw-alias-state-warn-primary"], base.statusWarning);
-  const statusDanger = readToken(styles2, ["--dsw-alias-state-error-primary"], base.statusDanger);
-  return {
-    mode,
-    colors: {
-      surface0,
-      surface1,
-      surface2,
-      border,
-      foreground,
-      foregroundMuted,
-      accent,
-      accentForeground,
-      statusSuccess,
-      statusWarning,
-      statusDanger
-    }
-  };
-}
-function useDshTheme() {
-  const [theme, setTheme] = (0, import_react5.useState)(() => resolveDshTheme());
-  (0, import_react5.useEffect)(() => {
-    if (typeof document === "undefined") return;
-    const refresh = () => setTheme(resolveDshTheme());
-    refresh();
-    const observer = new MutationObserver(() => {
-      refresh();
-    });
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class", "data-theme", "style"]
-    });
-    if (document.body) {
-      observer.observe(document.body, {
-        attributes: true,
-        attributeFilter: ["class", "data-theme", "style"]
-      });
-    }
-    const mq = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-    mq?.addEventListener?.("change", refresh);
-    return () => {
-      observer.disconnect();
-      mq?.removeEventListener?.("change", refresh);
-    };
-  }, []);
-  return theme;
 }
 
 // src/client/compat/paseo-shim.tsx
@@ -2369,6 +2548,23 @@ function Icon2({
   const Comp = ICON_COMPONENTS[name2] ?? Circle;
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Comp, { size, color, strokeWidth, "aria-hidden": "true" });
 }
+var TEXT_INPUT_CSS_DEFAULTS = {
+  boxSizing: "border-box",
+  outline: "none",
+  backgroundColor: "transparent",
+  fontFamily: "inherit",
+  fontSize: 13,
+  width: "100%",
+  borderTopWidth: 0,
+  borderRightWidth: 0,
+  borderBottomWidth: 0,
+  borderLeftWidth: 0,
+  borderStyle: "solid",
+  borderTopColor: "transparent",
+  borderRightColor: "transparent",
+  borderBottomColor: "transparent",
+  borderLeftColor: "transparent"
+};
 function TextInput({
   value,
   defaultValue,
@@ -2383,16 +2579,11 @@ function TextInput({
   onSubmitEditing,
   style,
   accessibilityLabel,
-  testID
+  testID,
+  onFocus,
+  onBlur
 }) {
-  const css = toCssStyle(style, {
-    boxSizing: "border-box",
-    outline: "none",
-    backgroundColor: "transparent",
-    fontFamily: "inherit",
-    fontSize: 13,
-    width: "100%"
-  });
+  const css = toCssStyle(style, TEXT_INPUT_CSS_DEFAULTS);
   if (placeholderTextColor) {
     css.caretColor = css.color;
   }
@@ -2409,6 +2600,8 @@ function TextInput({
         "aria-label": accessibilityLabel,
         "data-testid": testID,
         onChange: (e) => onChangeText?.(e.target.value),
+        onFocus,
+        onBlur,
         style: { ...css, resize: "vertical" }
       }
     );
@@ -2425,6 +2618,8 @@ function TextInput({
       "aria-label": accessibilityLabel,
       "data-testid": testID,
       onChange: (e) => onChangeText?.(e.target.value),
+      onFocus,
+      onBlur,
       onKeyDown: (e) => {
         if (e.key === "Enter" && onSubmitEditing) {
           onSubmitEditing();
@@ -2436,7 +2631,7 @@ function TextInput({
 }
 function useRpc(def) {
   return (0, import_react6.useCallback)(
-    (input) => callGenUiRpc(def.name, input),
+    (input, options) => callGenUiRpc(def.name, input, options),
     [def.name]
   );
 }
@@ -2559,14 +2754,16 @@ function ToastOverlay() {
         "div",
         {
           style: {
-            padding: "8px 12px",
-            borderRadius: 8,
-            backgroundColor: theme.colors.surface2,
+            maxWidth: 360,
+            padding: "9px 13px",
+            borderRadius: 10,
+            backgroundColor: theme.colors.surface0,
             border: `1px solid ${theme.colors.border}`,
             color: theme.colors.foreground,
-            fontSize: 12,
+            fontSize: 12.5,
+            lineHeight: 1.45,
             fontWeight: 500,
-            boxShadow: "0 4px 14px rgba(0,0,0,0.22)"
+            boxShadow: "0 6px 20px rgba(0,0,0,0.14)"
           },
           children: item.message
         },
@@ -2613,7 +2810,7 @@ function SettingsCard({ children: children3 }) {
     View,
     {
       style: {
-        borderRadius: 10,
+        borderRadius: 12,
         backgroundColor: theme.colors.surface1,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.border,
@@ -2631,6 +2828,7 @@ function SettingsSwitch({
   onValueChange
 }) {
   const theme = useDshTheme();
+  const [focused, setFocused] = (0, import_react6.useState)(false);
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(View, { style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 16 }, children: [
     /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(View, { style: { flex: 1, gap: 2 }, children: [
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Text, { style: { color: theme.colors.foreground, fontSize: 13.5, fontWeight: "500" }, children: label5 }),
@@ -2642,7 +2840,9 @@ function SettingsSwitch({
         accessibilityRole: "switch",
         accessibilityState: { checked: value },
         onPress: () => onValueChange(!value),
-        style: {
+        onFocus: () => setFocused(true),
+        onBlur: () => setFocused(false),
+        style: ({ hovered }) => ({
           width: 38,
           height: 22,
           borderRadius: 999,
@@ -2651,8 +2851,9 @@ function SettingsSwitch({
           alignItems: value ? "flex-end" : "flex-start",
           backgroundColor: value ? theme.colors.accent : theme.colors.surface2,
           borderWidth: StyleSheet.hairlineWidth,
-          borderColor: value ? theme.colors.accent : theme.colors.border
-        },
+          borderColor: value ? theme.colors.accent : hovered ? theme.colors.foregroundMuted : theme.colors.border,
+          boxShadow: focused ? `0 0 0 3px ${theme.colors.accent}33` : void 0
+        }),
         children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
           View,
           {
@@ -2677,6 +2878,7 @@ function SettingsInput({
 }) {
   const theme = useDshTheme();
   const [local, setLocal] = (0, import_react6.useState)(initialValue);
+  const [focused, setFocused] = (0, import_react6.useState)(false);
   (0, import_react6.useEffect)(() => {
     setLocal(initialValue);
   }, [initialValue]);
@@ -2688,6 +2890,9 @@ function SettingsInput({
       {
         value: local,
         placeholder,
+        placeholderTextColor: theme.colors.foregroundMuted,
+        onFocus: () => setFocused(true),
+        onBlur: () => setFocused(false),
         onChangeText: (txt) => {
           setLocal(txt);
           onChangeText(txt);
@@ -2695,12 +2900,13 @@ function SettingsInput({
         style: {
           borderRadius: 8,
           borderWidth: StyleSheet.hairlineWidth,
-          borderColor: theme.colors.border,
+          borderColor: focused ? theme.colors.accent : theme.colors.border,
           backgroundColor: theme.colors.surface0,
           color: theme.colors.foreground,
           paddingHorizontal: 10,
           paddingVertical: 7,
-          fontSize: 13
+          fontSize: 13,
+          boxShadow: focused ? `0 0 0 3px ${theme.colors.accent}22` : void 0
         }
       }
     )
@@ -2713,6 +2919,7 @@ function SettingsAction({
   onPress
 }) {
   const theme = useDshTheme();
+  const [focused, setFocused] = (0, import_react6.useState)(false);
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(View, { style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }, children: [
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 12.5 }, children: label5 }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
@@ -2720,13 +2927,16 @@ function SettingsAction({
       {
         disabled,
         onPress,
-        style: {
+        onFocus: () => setFocused(true),
+        onBlur: () => setFocused(false),
+        style: ({ hovered, pressed }) => ({
           paddingHorizontal: 12,
           paddingVertical: 6,
           borderRadius: 7,
           backgroundColor: disabled ? theme.colors.surface2 : theme.colors.accent,
-          opacity: disabled ? 0.6 : 1
-        },
+          opacity: disabled ? 0.6 : hovered || pressed ? 0.9 : 1,
+          boxShadow: focused && !disabled ? `0 0 0 3px ${theme.colors.accent}33` : void 0
+        }),
         children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
           Text,
           {
@@ -15745,7 +15955,8 @@ function Table({ props }) {
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: theme.colors.border,
             overflow: "hidden",
-            ...totalWidth > 0 ? { width: totalWidth } : { minWidth: "100%" }
+            minWidth: "100%",
+            ...totalWidth > 0 ? { width: Math.max(totalWidth, containerWidth) } : {}
           },
           children: [
             /* @__PURE__ */ (0, import_jsx_runtime8.jsx)(
@@ -15781,6 +15992,7 @@ function Table({ props }) {
                 View,
                 {
                   style: {
+                    backgroundColor: theme.colors.surface0,
                     borderTopWidth: rIdx === 0 ? 0 : StyleSheet.hairlineWidth,
                     borderTopColor: theme.colors.border
                   },
@@ -19827,6 +20039,10 @@ function toScreen(point, view, size) {
     top: (point.y - view.y) * scale + size.height / 2
   };
 }
+function pan(view, dx, dy, size) {
+  const scale = worldSize(view.zoom);
+  return clampView({ x: view.x - dx / scale, y: view.y - dy / scale, zoom: view.zoom }, size);
+}
 function zoomAround(view, zoom, anchor, size) {
   const target = clamp2(zoom, MIN_ZOOM, MAX_ZOOM2);
   const offsetX = anchor.left - size.width / 2;
@@ -20039,31 +20255,85 @@ function MapView({ props }) {
       live = false;
     };
   }, [geocode, places]);
-  const mapSize = { width: 520, height: 220 };
+  const [mapWidth, setMapWidth] = (0, import_react19.useState)(520);
+  const mapSize = (0, import_react19.useMemo)(() => ({ width: Math.max(280, mapWidth), height: 220 }), [mapWidth]);
   const worldPoints = (0, import_react19.useMemo)(() => resolved.map((p) => project(p.lat, p.lng)), [resolved]);
-  const fitted = (0, import_react19.useMemo)(() => fitView(worldPoints, mapSize, 36, 15), [worldPoints]);
-  const [zoomDelta, setZoomDelta] = (0, import_react19.useState)(0);
-  const view = (0, import_react19.useMemo)(
-    () => zoomAround(fitted, fitted.zoom + zoomDelta, { left: mapSize.width / 2, top: mapSize.height / 2 }, mapSize),
-    [fitted, zoomDelta]
-  );
-  const tiles = (0, import_react19.useMemo)(() => visibleTiles(view, mapSize, tileZoom(view)), [view]);
-  const [tileData, setTileData] = (0, import_react19.useState)(/* @__PURE__ */ new Map());
+  const fitted = (0, import_react19.useMemo)(() => fitView(worldPoints, mapSize, 36, 15), [worldPoints, mapSize]);
+  const [customView, setCustomView] = (0, import_react19.useState)(null);
+  const [dragging, setDragging] = (0, import_react19.useState)(false);
   (0, import_react19.useEffect)(() => {
-    let live = true;
+    setCustomView(null);
+  }, [resolved]);
+  const view = (0, import_react19.useMemo)(
+    () => customView ? clampView(customView, mapSize) : fitted,
+    [customView, fitted, mapSize]
+  );
+  const viewRef = (0, import_react19.useRef)(view);
+  viewRef.current = view;
+  const mapSizeRef = (0, import_react19.useRef)(mapSize);
+  mapSizeRef.current = mapSize;
+  const mapRef = (0, import_react19.useRef)(null);
+  const dragRef = (0, import_react19.useRef)(null);
+  const hasMap = resolved.length > 0;
+  (0, import_react19.useEffect)(() => {
+    const el = mapRef.current;
+    if (!el || !hasMap) return;
+    const onWheel = (event) => {
+      event.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const anchor = {
+        left: event.clientX - rect.left,
+        top: event.clientY - rect.top
+      };
+      const rawDelta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * mapSizeRef.current.height : event.deltaY;
+      const step = Math.max(-0.75, Math.min(0.75, -rawDelta * 35e-4));
+      if (step === 0) return;
+      setCustomView((prev) => {
+        const base = prev ?? viewRef.current;
+        return zoomAround(base, base.zoom + step, anchor, mapSizeRef.current);
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [hasMap]);
+  const zoomBy = (delta) => {
+    const size = mapSizeRef.current;
+    const center = { left: size.width / 2, top: size.height / 2 };
+    setCustomView((prev) => {
+      const base = prev ?? viewRef.current;
+      return zoomAround(base, base.zoom + delta, center, size);
+    });
+  };
+  const endDrag = (pointerId) => {
+    if (pointerId !== void 0 && dragRef.current?.pointerId !== pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+  };
+  const tiles = (0, import_react19.useMemo)(() => visibleTiles(view, mapSize, tileZoom(view)), [view, mapSize]);
+  const [tileData, setTileData] = (0, import_react19.useState)(/* @__PURE__ */ new Map());
+  const requestedRef = (0, import_react19.useRef)(/* @__PURE__ */ new Set());
+  const mountedRef = (0, import_react19.useRef)(true);
+  (0, import_react19.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  (0, import_react19.useEffect)(() => {
+    if (resolved.length === 0) return;
     for (const tile of tiles) {
       const k = `${tile.z}/${tile.x}/${tile.y}`;
-      if (tileData.has(k)) continue;
+      if (requestedRef.current.has(k)) continue;
+      requestedRef.current.add(k);
       void loadTile(tile.z, tile.x, tile.y).then((res) => {
-        if (live && res.ok) {
-          setTileData((prev) => new Map(prev).set(k, res.dataUrl));
-        }
+        if (!mountedRef.current) return;
+        if (res.ok) setTileData((prev) => new Map(prev).set(k, res.dataUrl));
+        else requestedRef.current.delete(k);
+      }).catch(() => {
+        requestedRef.current.delete(k);
       });
     }
-    return () => {
-      live = false;
-    };
-  }, [loadTile, tiles, tileData]);
+  }, [loadTile, tiles, resolved.length]);
   return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
     View,
     {
@@ -20076,80 +20346,172 @@ function MapView({ props }) {
         gap: 8
       },
       children: [
-        resolved.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(View, { style: { width: "100%", height: mapSize.height, backgroundColor: theme.colors.surface1, overflow: "hidden" }, children: [
-          tiles.map((tile) => {
-            const uri = tileData.get(`${tile.z}/${tile.x}/${tile.y}`);
-            return uri ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-              Image,
-              {
-                source: { uri },
-                style: {
-                  position: "absolute",
-                  left: tile.left,
-                  top: tile.top,
-                  width: tile.size,
-                  height: tile.size
+        resolved.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+          View,
+          {
+            ref: mapRef,
+            onLayout: (event) => {
+              const width = Math.round(event.nativeEvent.layout.width);
+              if (width > 0 && width !== mapWidth) setMapWidth(width);
+            },
+            onPointerDown: (event) => {
+              if (event.pointerType === "mouse" && event.button !== 0) return;
+              event.currentTarget.setPointerCapture?.(event.pointerId);
+              dragRef.current = { pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY };
+              setDragging(true);
+            },
+            onPointerMove: (event) => {
+              const drag = dragRef.current;
+              if (!drag || drag.pointerId !== event.pointerId) return;
+              const dx = event.clientX - drag.lastX;
+              const dy = event.clientY - drag.lastY;
+              drag.lastX = event.clientX;
+              drag.lastY = event.clientY;
+              if (dx === 0 && dy === 0) return;
+              setCustomView((prev) => pan(prev ?? viewRef.current, dx, dy, mapSizeRef.current));
+            },
+            onPointerUp: (event) => {
+              if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+                event.currentTarget.releasePointerCapture?.(event.pointerId);
+              }
+              endDrag(event.pointerId);
+            },
+            onPointerCancel: (event) => endDrag(event.pointerId),
+            onLostPointerCapture: (event) => endDrag(event.pointerId),
+            onDoubleClick: (event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              const anchor = { left: event.clientX - rect.left, top: event.clientY - rect.top };
+              setCustomView((prev) => {
+                const base = prev ?? viewRef.current;
+                return zoomAround(base, base.zoom + 1, anchor, mapSizeRef.current);
+              });
+            },
+            style: {
+              width: "100%",
+              height: mapSize.height,
+              backgroundColor: theme.colors.surface1,
+              overflow: "hidden",
+              cursor: dragging ? "grabbing" : "grab",
+              touchAction: "none",
+              userSelect: "none"
+            },
+            children: [
+              tiles.map((tile) => {
+                const uri = tileData.get(`${tile.z}/${tile.x}/${tile.y}`);
+                return uri ? /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                  Image,
+                  {
+                    source: { uri },
+                    draggable: false,
+                    style: {
+                      position: "absolute",
+                      left: tile.left,
+                      top: tile.top,
+                      width: tile.size,
+                      height: tile.size,
+                      pointerEvents: "none",
+                      userSelect: "none"
+                    }
+                  },
+                  tile.key
+                ) : null;
+              }),
+              resolved.map((place, idx) => {
+                const pt = toScreen(project(place.lat, place.lng), view, mapSize);
+                return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                  View,
+                  {
+                    pointerEvents: "none",
+                    style: {
+                      position: "absolute",
+                      left: pt.left - 11,
+                      top: pt.top - 11,
+                      width: 22,
+                      height: 22,
+                      borderRadius: 11,
+                      backgroundColor: theme.colors.accent,
+                      borderWidth: 2,
+                      borderColor: theme.colors.surface0,
+                      alignItems: "center",
+                      justifyContent: "center"
+                    },
+                    children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(Text, { selectable: false, style: { color: theme.colors.accentForeground, fontSize: 10, fontWeight: "700" }, children: idx + 1 })
+                  },
+                  `${place.name}:${idx}`
+                );
+              }),
+              /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(
+                View,
+                {
+                  onPointerDown: (event) => event.stopPropagation(),
+                  onDoubleClick: (event) => event.stopPropagation(),
+                  style: { position: "absolute", right: 8, top: 8, gap: 4 },
+                  children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                      Pressable,
+                      {
+                        accessibilityLabel: "\u653E\u5927\u5730\u56FE",
+                        title: "\u653E\u5927",
+                        onPress: () => zoomBy(1),
+                        style: {
+                          width: 26,
+                          height: 26,
+                          borderRadius: 6,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.colors.border,
+                          backgroundColor: theme.colors.surface0,
+                          alignItems: "center",
+                          justifyContent: "center"
+                        },
+                        children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(Text, { selectable: false, style: { color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }, children: "+" })
+                      }
+                    ),
+                    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                      Pressable,
+                      {
+                        accessibilityLabel: "\u7F29\u5C0F\u5730\u56FE",
+                        title: "\u7F29\u5C0F",
+                        onPress: () => zoomBy(-1),
+                        style: {
+                          width: 26,
+                          height: 26,
+                          borderRadius: 6,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.colors.border,
+                          backgroundColor: theme.colors.surface0,
+                          alignItems: "center",
+                          justifyContent: "center"
+                        },
+                        children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(Text, { selectable: false, style: { color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }, children: "\u2212" })
+                      }
+                    ),
+                    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
+                      Pressable,
+                      {
+                        accessibilityLabel: "\u590D\u4F4D\u89C6\u56FE",
+                        title: "\u590D\u4F4D\u89C6\u56FE",
+                        disabled: customView === null,
+                        onPress: () => setCustomView(null),
+                        style: {
+                          width: 26,
+                          height: 26,
+                          borderRadius: 6,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.colors.border,
+                          backgroundColor: theme.colors.surface0,
+                          opacity: customView === null ? 0.45 : 1,
+                          alignItems: "center",
+                          justifyContent: "center"
+                        },
+                        children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(Icon2, { name: "rotate-ccw", size: 13, color: theme.colors.foreground })
+                      }
+                    )
+                  ]
                 }
-              },
-              tile.key
-            ) : null;
-          }),
-          resolved.map((place, idx) => {
-            const pt = toScreen(project(place.lat, place.lng), view, mapSize);
-            return /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-              View,
-              {
-                style: {
-                  position: "absolute",
-                  left: pt.left - 11,
-                  top: pt.top - 11,
-                  width: 22,
-                  height: 22,
-                  borderRadius: 11,
-                  backgroundColor: theme.colors.accent,
-                  borderWidth: 2,
-                  borderColor: theme.colors.surface0,
-                  alignItems: "center",
-                  justifyContent: "center"
-                },
-                children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(Text, { style: { color: theme.colors.accentForeground, fontSize: 10, fontWeight: "700" }, children: idx + 1 })
-              },
-              `${place.name}:${idx}`
-            );
-          }),
-          /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(View, { style: { position: "absolute", right: 8, top: 8, gap: 4 }, children: [
-            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-              Pressable,
-              {
-                onPress: () => setZoomDelta((d) => d + 1),
-                style: {
-                  width: 26,
-                  height: 26,
-                  borderRadius: 6,
-                  backgroundColor: theme.colors.surface0,
-                  alignItems: "center",
-                  justifyContent: "center"
-                },
-                children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(Text, { style: { color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }, children: "+" })
-              }
-            ),
-            /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
-              Pressable,
-              {
-                onPress: () => setZoomDelta((d) => d - 1),
-                style: {
-                  width: 26,
-                  height: 26,
-                  borderRadius: 6,
-                  backgroundColor: theme.colors.surface0,
-                  alignItems: "center",
-                  justifyContent: "center"
-                },
-                children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(Text, { style: { color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }, children: "\u2212" })
-              }
-            )
-          ] })
-        ] }) : null,
+              )
+            ]
+          }
+        ) : null,
         /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(View, { style: { padding: 10, gap: 6 }, children: [
           places.map((p, idx) => /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(View, { style: { flexDirection: "row", alignItems: "center", gap: 8 }, children: [
             /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(
@@ -21736,6 +22098,11 @@ function useReplyQueue(agentId) {
 
 // client/live-ui.tsx
 var import_jsx_runtime16 = require("react/jsx-runtime");
+var CRISP_TEXT = {
+  WebkitFontSmoothing: "antialiased",
+  MozOsxFontSmoothing: "grayscale",
+  textRendering: "optimizeLegibility"
+};
 function readStoredValues(storageKey2) {
   const raw = readStorage(storageKey2);
   if (raw === null) return {};
@@ -21761,6 +22128,7 @@ function LiveUi({
   playAudio,
   superseded = false,
   agentId,
+  queueAgentId,
   blockKey,
   theme,
   compact,
@@ -21793,7 +22161,7 @@ function LiveUi({
     },
     [initial]
   );
-  const queueAgent = agentId ?? "local";
+  const queueAgent = queueAgentId ?? agentId ?? "local";
   const queue = useReplyQueue(queueAgent);
   const queuePrefix = blockKey ?? stateKey;
   const setQueued2 = (0, import_react23.useCallback)(
@@ -21885,7 +22253,7 @@ function LiveUi({
     [compileDiagnostics, diagnostics]
   );
   const files = (0, import_react23.useMemo)(() => collectLoads(program), [program]);
-  return /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(UiRuntimeContext.Provider, { value: runtime, children: /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)(View, { style: { gap: 6, marginVertical: 4 }, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(UiRuntimeContext.Provider, { value: runtime, children: /* @__PURE__ */ (0, import_jsx_runtime16.jsxs)(View, { style: { gap: 6, marginVertical: 4, ...CRISP_TEXT }, children: [
     /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(View, { style: { gap: compact ? 8 : 10 }, children: /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(RenderNodes, { nodes: roots, isolate: true }) }),
     /* @__PURE__ */ (0, import_jsx_runtime16.jsx)(
       SourceFooter,
@@ -22070,7 +22438,8 @@ function SpecBlockView({
   theme,
   compact,
   platform,
-  footerLabel
+  footerLabel,
+  queueAgentId
 }) {
   const result = (0, import_react23.useMemo)(() => compileStreaming(code), [code]);
   const lastGood = (0, import_react23.useRef)(result.program === null ? null : result);
@@ -22146,6 +22515,7 @@ function SpecBlockView({
       loadAudio,
       playAudio,
       agentId,
+      queueAgentId,
       blockKey: scope === "gallery" ? null : stateKey,
       theme,
       compact,
@@ -22198,6 +22568,33 @@ function searchComponents(query, variants = /* @__PURE__ */ new Map()) {
 // client/gallery.tsx
 var import_jsx_runtime17 = require("react/jsx-runtime");
 var COMPONENT_COUNT = Object.keys(COMPONENTS).length;
+var SPEC_CACHE = /* @__PURE__ */ new Map();
+var SPEC_CACHE_LIMIT = 256;
+function rememberSpec(file, source) {
+  if (!SPEC_CACHE.has(file) && SPEC_CACHE.size >= SPEC_CACHE_LIMIT) {
+    const oldest = SPEC_CACHE.keys().next().value;
+    if (oldest !== void 0) SPEC_CACHE.delete(oldest);
+  }
+  SPEC_CACHE.set(file, source);
+}
+function describeError(cause) {
+  if (cause instanceof Error) {
+    return cause.name === "AbortError" ? "\u8BF7\u6C42\u88AB\u53D6\u6D88" : cause.message;
+  }
+  return String(cause);
+}
+var GROUP_LABELS = {
+  Layout: "\u5E03\u5C40",
+  Content: "\u5185\u5BB9",
+  Media: "\u5A92\u4F53",
+  Data: "\u6570\u636E",
+  Inputs: "\u8F93\u5165",
+  Widgets: "\u5C0F\u7EC4\u4EF6",
+  Project: "\u9879\u76EE",
+  Dev: "\u5F00\u53D1",
+  Manage: "\u7BA1\u7406",
+  Evidence: "\u8BC1\u636E"
+};
 var PLAYGROUND_SPEC = `$seats = 12
 $plan = "Pro"
 price = $plan == "Pro" ? 29 : 12
@@ -22274,7 +22671,7 @@ function GalleryBody({
   const toast = useToast();
   const sendPreview = (0, import_react24.useCallback)(
     async (msg) => {
-      toast.show(`Would send: ${msg}`, { variant: "info" });
+      toast.show(`\u9884\u89C8\u6A21\u5F0F\uFF0C\u5C06\u53D1\u9001\uFF1A${msg}`, { variant: "info" });
     },
     [toast]
   );
@@ -22292,12 +22689,12 @@ function GalleryBody({
       children: [
         /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(View, { style: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }, children: [
           /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(View, { style: { gap: 2, flex: 1 }, children: [
-            /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(Text, { style: { color: theme.colors.foreground, fontSize: compact ? 18 : 22, fontWeight: "700" }, children: "Generative UI Gallery" }),
+            /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(Text, { style: { color: theme.colors.foreground, fontSize: compact ? 18 : 22, fontWeight: "700" }, children: "\u4EA4\u4E92\u5F0F UI \u7EC4\u4EF6\u753B\u5ECA" }),
             /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 12.5 }, children: [
               COMPONENT_COUNT,
-              " components in 10 groups \xB7 ",
+              " \u4E2A\u7EC4\u4EF6 \xB7 10 \u4E2A\u5206\u7EC4 \xB7 ",
               files.length,
-              " live examples"
+              " \u4E2A\u5B9E\u65F6\u793A\u4F8B"
             ] })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(View, { style: { flexDirection: "row", gap: 6 }, children: ["browse", "playground"].map((tab) => {
@@ -22318,10 +22715,9 @@ function GalleryBody({
                     style: {
                       color: active ? theme.colors.accentForeground : theme.colors.foreground,
                       fontSize: 12.5,
-                      fontWeight: "600",
-                      textTransform: "capitalize"
+                      fontWeight: "600"
                     },
-                    children: tab
+                    children: tab === "browse" ? "\u6D4F\u89C8" : "\u6F14\u7EC3\u573A"
                   }
                 )
               },
@@ -22330,7 +22726,7 @@ function GalleryBody({
           }) })
         ] }),
         mode === "playground" ? /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(View, { style: { gap: 12 }, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 12.5 }, children: "Edit the ```ui spec below and interact with the live preview:" }),
+          /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 12.5 }, children: "\u7F16\u8F91\u4E0B\u65B9 ```ui \u58F0\u660E\u4EE3\u7801\uFF0C\u5B9E\u65F6\u9884\u89C8\u4EA4\u4E92\u6548\u679C\uFF1A" }),
           /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
             TextInput,
             {
@@ -22376,7 +22772,7 @@ function GalleryBody({
                   setQuery(txt);
                   if (txt.trim()) setSelectedComponent(null);
                 },
-                placeholder: `Search ${COMPONENT_COUNT} components (e.g. Chart, Diagram, Map, Decision, Kanban)\u2026`,
+                placeholder: `\u641C\u7D22 ${COMPONENT_COUNT} \u4E2A\u7EC4\u4EF6\uFF08\u5982 Table\u3001Chart\u3001Diagram\u3001Decision\u3001Plan\uFF09\u2026`,
                 placeholderTextColor: theme.colors.foregroundMuted,
                 style: {
                   borderRadius: 8,
@@ -22417,7 +22813,7 @@ function GalleryBody({
                         fontWeight: active ? "600" : "400"
                       },
                       children: [
-                        group,
+                        GROUP_LABELS[group],
                         " (",
                         componentsIn(group).length,
                         ")"
@@ -22500,7 +22896,7 @@ function GalleryComponentSection({
           }
         )
       ] }),
-      files.length > 1 ? /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(Pressable, { onPress: () => setExpandedAll((e) => !e), children: /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(Text, { style: { color: theme.colors.accent, fontSize: 12 }, children: expandedAll ? "Show primary example" : `Show all ${files.length} examples` }) }) : null
+      files.length > 1 ? /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(Pressable, { onPress: () => setExpandedAll((e) => !e), children: /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(Text, { style: { color: theme.colors.accent, fontSize: 12 }, children: expandedAll ? "\u4EC5\u770B\u4E3B\u793A\u4F8B" : `\u67E5\u770B\u5168\u90E8 ${files.length} \u4E2A\u793A\u4F8B` }) }) : null
     ] }),
     shownFiles.map((file) => /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
       GalleryExampleCard,
@@ -22525,16 +22921,74 @@ function GalleryExampleCard({
   send
 }) {
   const getSpec = useRpc(galleryGetRpc);
-  const [source, setSource] = (0, import_react24.useState)(null);
+  const [source, setSource] = (0, import_react24.useState)(() => SPEC_CACHE.get(file) ?? null);
+  const [error, setError] = (0, import_react24.useState)(null);
+  const [retryKey, setRetryKey] = (0, import_react24.useState)(0);
   (0, import_react24.useEffect)(() => {
+    const cached = SPEC_CACHE.get(file);
+    if (cached !== void 0) {
+      setSource(cached);
+      setError(null);
+      return;
+    }
+    const controller = new AbortController();
     let live = true;
-    void getSpec({ name: file }).then((res) => {
-      if (live) setSource(res.source);
+    setSource(null);
+    setError(null);
+    void getSpec({ name: file }, { signal: controller.signal }).then((res) => {
+      if (!live) return;
+      rememberSpec(file, res.source);
+      setSource(res.source);
+      setError(null);
+    }).catch((cause) => {
+      if (!live || controller.signal.aborted) return;
+      setError(describeError(cause));
     });
     return () => {
       live = false;
+      controller.abort();
     };
-  }, [file, getSpec]);
+  }, [file, getSpec, retryKey]);
+  if (error !== null) {
+    return /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(
+      View,
+      {
+        style: {
+          padding: 12,
+          borderRadius: 10,
+          backgroundColor: theme.colors.surface1,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: theme.colors.border,
+          gap: 8
+        },
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(Text, { style: { color: theme.colors.foreground, fontSize: 12.5, fontWeight: "600" }, children: [
+            "\u793A\u4F8B ",
+            file,
+            " \u52A0\u8F7D\u5931\u8D25"
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(Text, { selectable: true, style: { color: theme.colors.foregroundMuted, fontSize: 12 }, children: [
+            "\u539F\u56E0\uFF1A",
+            error
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
+            Pressable,
+            {
+              onPress: () => setRetryKey((key) => key + 1),
+              style: {
+                alignSelf: "flex-start",
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 6,
+                backgroundColor: theme.colors.accent
+              },
+              children: /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(Text, { style: { color: theme.colors.accentForeground, fontSize: 12, fontWeight: "600" }, children: "\u91CD\u8BD5" })
+            }
+          )
+        ]
+      }
+    );
+  }
   if (source === null) {
     return /* @__PURE__ */ (0, import_jsx_runtime17.jsx)(
       View,
@@ -22547,7 +23001,7 @@ function GalleryExampleCard({
           borderColor: theme.colors.border
         },
         children: /* @__PURE__ */ (0, import_jsx_runtime17.jsxs)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 12 }, children: [
-          "Loading ",
+          "\u6B63\u5728\u52A0\u8F7D ",
           file,
           "\u2026"
         ] })
@@ -22575,58 +23029,70 @@ function GalleryExampleCard({
 // client/settings.tsx
 var import_react25 = __toESM(require("react"), 1);
 var import_jsx_runtime18 = require("react/jsx-runtime");
+var COMPONENT_COUNT2 = Object.keys(COMPONENTS).length;
+var HINT_INSTRUCTIONS = "\u521B\u5EFA\u65B0\u4F1A\u8BDD\u65F6\uFF0C\u81EA\u52A8\u5C06\u5305\u542B " + COMPONENT_COUNT2 + " \u4E2A\u7EC4\u4EF6\u7684 ```ui \u4E0E ```app \u8BED\u6CD5\u53C2\u8003\u9644\u52A0\u5230\u7CFB\u7EDF\u63D0\u793A\u8BCD\u4E2D\u3002";
+var HINT_REPAIR = "\u5F53\u56DE\u590D\u4E2D\u7684 ```ui \u4EE3\u7801\u5757\u6E32\u67D3\u62A5\u9519\u65F6\uFF0C\u81EA\u52A8\u5411\u667A\u80FD\u4F53\u8FFD\u53D1\u4E00\u6B21\u4FEE\u590D\u8BF7\u6C42\u3002\u8BE5\u8FFD\u53D1\u4F1A\u89E6\u53D1\u65B0\u4E00\u8F6E\u56DE\u590D\uFF0C\u7ED3\u675F\u540E\u4F1A\u8BDD\u5C06\u91CD\u65B0\u6807\u8BB0\u4E3A\u672A\u8BFB\u3002";
+var HINT_LOOKUPS = "\u5141\u8BB8 ImageSearch\uFF08Wikimedia Commons\uFF09\u3001Map\uFF08Photon \u5730\u7406\u7F16\u7801\u4E0E OpenStreetMap \u74E6\u7247\uFF09\u53CA\u5916\u94FE Image \u901A\u8FC7\u672C\u63D2\u4EF6\u5728 DSH \u5BBF\u4E3B\u7AEF\u7684\u670D\u52A1\u7AEF\u4EE3\u7406\u8BBF\u95EE\u5916\u90E8\u8D44\u6E90\uFF08\u5185\u7F6E\u79C1\u7F51 IP \u9632\u62A4\u4E0E\u7F13\u5B58\uFF09\u3002";
+var HINT_FOLDERS = "\u9664\u5DE5\u4F5C\u533A\u3001\u4F1A\u8BDD\u4E34\u65F6\u76EE\u5F55\u4E0E /tmp \u5916\uFF0C\u5141\u8BB8 Load\u3001Snippet \u548C Image \u8BFB\u53D6\u7684\u989D\u5916\u76EE\u5F55\u8DEF\u5F84\uFF08\u591A\u4E2A\u76EE\u5F55\u7528\u82F1\u6587\u9017\u53F7\u6216\u6362\u884C\u5206\u9694\uFF09\u3002";
 function GenUiSettingsScreen({ theme }) {
   const settings = useSettings(genuiSettings);
+  const toast = useToast();
   const [folders, setFolders] = import_react25.default.useState(null);
   if (settings.status === "loading") {
-    return /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(View, { style: { padding: 16 }, children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 13 }, children: "Loading settings\u2026" }) });
+    return /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(View, { style: { padding: 16 }, children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 13 }, children: "\u6B63\u5728\u52A0\u8F7D\u914D\u7F6E\u2026" }) });
   }
   if (settings.status !== "ready") {
     return /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(View, { style: { padding: 16 }, children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(Text, { style: { color: theme.colors.statusDanger, fontSize: 13 }, children: settings.error }) });
   }
   const { values, revision, save } = settings;
+  const persist = (next) => {
+    void save(next, revision).then(
+      () => toast.show("\u914D\u7F6E\u5DF2\u4FDD\u5B58", { variant: "success" }),
+      (cause) => toast.error(cause instanceof Error ? cause.message : String(cause))
+    );
+  };
   return /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)(View, { style: { gap: 16 }, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SettingsSection, { title: "Agent instructions", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)(SettingsCard, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SettingsSection, { title: "\u667A\u80FD\u4F53\u6307\u4EE4", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)(SettingsCard, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
         SettingsSwitch,
         {
-          label: "Automatically teach new agents Generative UI",
-          hint: "Appends the 86-component ```ui and ```app reference to new agents' system prompt on creation.",
+          label: "\u81EA\u52A8\u4E3A\u65B0\u4F1A\u8BDD\u6CE8\u5165\u4EA4\u4E92\u5F0F UI \u89C4\u8303",
+          hint: HINT_INSTRUCTIONS,
           value: values.autoInstructions,
           onValueChange: (autoInstructions) => {
-            void save({ ...values, autoInstructions }, revision);
+            persist({ ...values, autoInstructions });
           }
         }
       ),
       /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
         SettingsSwitch,
         {
-          label: "Ask agents to fix broken blocks",
-          hint: "When a reply has ```ui blocks that show as errors, send the agent one follow-up to rewrite them. The follow-up is a new turn, so the chat shows as unread again when it ends.",
+          label: "\u6E32\u67D3\u5931\u8D25\u65F6\u81EA\u52A8\u8BF7\u6C42\u667A\u80FD\u4F53\u4FEE\u590D",
+          hint: HINT_REPAIR,
           value: values.autoRepair,
           onValueChange: (autoRepair) => {
-            void save({ ...values, autoRepair }, revision);
+            persist({ ...values, autoRepair });
           }
         }
       )
     ] }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SettingsSection, { title: "Network and web lookups", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SettingsCard, { children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
+    /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SettingsSection, { title: "\u7F51\u7EDC\u4E0E\u5728\u7EBF\u68C0\u7D22", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SettingsCard, { children: /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
       SettingsSwitch,
       {
-        label: "Web lookups",
-        hint: "Lets ImageSearch (Wikimedia Commons), Map (Photon geocoding and OpenStreetMap tiles), and https Image links fetch through the Paseo daemon with private-IP protection and caching.",
+        label: "\u5141\u8BB8\u8054\u7F51\u68C0\u7D22\u4E0E\u5730\u56FE\u74E6\u7247",
+        hint: HINT_LOOKUPS,
         value: values.webLookups,
         onValueChange: (webLookups) => {
-          void save({ ...values, webLookups }, revision);
+          persist({ ...values, webLookups });
         }
       }
     ) }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SettingsSection, { title: "Files", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)(SettingsCard, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(SettingsSection, { title: "\u672C\u5730\u6587\u4EF6\u8BFB\u53D6", children: /* @__PURE__ */ (0, import_jsx_runtime18.jsxs)(SettingsCard, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
         SettingsInput,
         {
-          label: "Extra folders",
-          hint: "Comma-separated folders, besides the workspace, thread storage and /tmp, that Load, Snippet and Image can read.",
+          label: "\u989D\u5916\u53EF\u8BFB\u76EE\u5F55",
+          hint: HINT_FOLDERS,
           initialValue: values.extraFolders,
           placeholder: "~/dev/scratch",
           onChangeText: setFolders
@@ -22635,11 +23101,11 @@ function GenUiSettingsScreen({ theme }) {
       /* @__PURE__ */ (0, import_jsx_runtime18.jsx)(
         SettingsAction,
         {
-          label: "Apply folder changes",
-          actionLabel: "Save",
+          label: "\u5E94\u7528\u76EE\u5F55\u914D\u7F6E\u53D8\u66F4",
+          actionLabel: "\u4FDD\u5B58",
           disabled: folders === null || folders === values.extraFolders,
           onPress: () => {
-            if (folders !== null) void save({ ...values, extraFolders: folders }, revision);
+            if (folders !== null) persist({ ...values, extraFolders: folders });
           }
         }
       )
@@ -22681,7 +23147,7 @@ function fileAddressFor(sessionId, cwd, filePath2) {
 
 // src/dsh/client.tsx
 var import_jsx_runtime19 = require("react/jsx-runtime");
-var name = "dsh-plugin-genui";
+var name = "@liuxing7954/dsh-plugin-genui";
 var inject = ["slots"];
 function hashPrefix(text4) {
   let h = 2166136261;
@@ -22715,6 +23181,11 @@ function createWebAudioPlayer() {
   };
 }
 var playWebAudio = createWebAudioPlayer();
+var CRISP_TEXT2 = {
+  WebkitFontSmoothing: "antialiased",
+  MozOsxFontSmoothing: "grayscale",
+  textRendering: "optimizeLegibility"
+};
 function safeSoftInject(ctx, serviceName, setter) {
   try {
     const existing = ctx.get?.(serviceName);
@@ -22805,7 +23276,7 @@ function apply(ctx) {
       {
         name: "conversation.chat.markdown.fence",
         key: "ui",
-        id: "dsh-plugin-genui/fence/ui",
+        id: "@liuxing7954/dsh-plugin-genui/fence/ui",
         inject: (sessionId) => ({
           sessionId,
           sendPrompt: (text4) => sendPromptToSession(sessionId, text4),
@@ -22818,7 +23289,7 @@ function apply(ctx) {
       {
         name: "conversation.chat.markdown.fence",
         key: "app",
-        id: "dsh-plugin-genui/fence/app"
+        id: "@liuxing7954/dsh-plugin-genui/fence/app"
       },
       AppFenceLayer
     );
@@ -22871,14 +23342,14 @@ function apply(ctx) {
       }
     }
     if (props.phase === "preparing" || props.phase === "start") {
-      return /* @__PURE__ */ (0, import_jsx_runtime19.jsxs)(View, { style: { gap: 6, paddingVertical: 4 }, children: [
+      return /* @__PURE__ */ (0, import_jsx_runtime19.jsxs)(View, { style: { gap: 6, paddingVertical: 4, ...CRISP_TEXT2 }, children: [
         answer2 ? /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(Text, { style: { color: theme.colors.foreground, fontSize: 13.5, lineHeight: 20 }, children: answer2 }) : null,
-        /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 12 }, children: "Preparing interactive UI\u2026" })
+        /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 12 }, children: "\u6B63\u5728\u751F\u6210\u4EA4\u4E92\u5F0F UI\u2026" })
       ] });
     }
     if (block.isError) {
       const textBlock = Array.isArray(block.content) ? block.content.find((c) => c?.type === "text" && typeof c.text === "string")?.text : void 0;
-      const errText = typeof block.error?.message === "string" && block.error.message || textBlock || "Interactive UI check failed.";
+      const errText = typeof block.error?.message === "string" && block.error.message || textBlock || "\u4EA4\u4E92\u5F0F UI \u6821\u9A8C\u5931\u8D25\u3002";
       return /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(
         View,
         {
@@ -22888,7 +23359,8 @@ function apply(ctx) {
             borderRadius: 8,
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: theme.colors.border,
-            backgroundColor: theme.colors.surface1
+            backgroundColor: theme.colors.surface1,
+            ...CRISP_TEXT2
           },
           children: /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(Text, { style: { color: theme.colors.statusDanger, fontSize: 12 }, children: errText })
         }
@@ -22919,7 +23391,7 @@ function apply(ctx) {
       {
         name: "tool.call.toolview",
         key: "render_ui",
-        id: "dsh-plugin-genui/tool/render_ui",
+        id: "@liuxing7954/dsh-plugin-genui/tool/render_ui",
         inject: (sessionId) => ({
           sessionId,
           sendPrompt: (text4) => sendPromptToSession(sessionId, text4),
@@ -22977,7 +23449,8 @@ function apply(ctx) {
         theme,
         compact: false,
         platform: "web",
-        footerLabel: `demo/${demoPayload.name}`
+        footerLabel: `demo/${demoPayload.name}`,
+        queueAgentId: agentId
       }
     );
   }
@@ -22987,7 +23460,7 @@ function apply(ctx) {
       {
         name: "conversation.chat.commandview",
         key: "genui-demo",
-        id: "dsh-plugin-genui/command/genui-demo",
+        id: "@liuxing7954/dsh-plugin-genui/command/genui-demo",
         inject: (sessionId) => ({
           sessionId,
           sendPrompt: (text4) => sendPromptToSession(sessionId, text4),
@@ -23018,9 +23491,9 @@ function apply(ctx) {
         children: [
           /* @__PURE__ */ (0, import_jsx_runtime19.jsxs)(View, { style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }, children: [
             /* @__PURE__ */ (0, import_jsx_runtime19.jsxs)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 11.5, fontWeight: "600" }, children: [
-              "Queued reply parts (",
+              "\u5F85\u53D1\u9001\u56DE\u590D\u7247\u6BB5\uFF08",
               queue.length,
-              ")"
+              "\uFF09"
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime19.jsxs)(View, { style: { flexDirection: "row", alignItems: "center", gap: 6 }, children: [
               /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(
@@ -23039,7 +23512,7 @@ function apply(ctx) {
                     borderRadius: 7,
                     backgroundColor: theme.colors.accent
                   },
-                  children: /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(Text, { style: { color: theme.colors.accentForeground, fontSize: 11.5, fontWeight: "600" }, children: "Send now" })
+                  children: /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(Text, { style: { color: theme.colors.accentForeground, fontSize: 11.5, fontWeight: "600" }, children: "\u7ACB\u5373\u53D1\u9001" })
                 }
               ),
               /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(
@@ -23055,7 +23528,7 @@ function apply(ctx) {
                     borderWidth: StyleSheet.hairlineWidth,
                     borderColor: theme.colors.border
                   },
-                  children: /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(Text, { style: { color: theme.colors.foreground, fontSize: 11.5, fontWeight: "500" }, children: "Clear" })
+                  children: /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(Text, { style: { color: theme.colors.foreground, fontSize: 11.5, fontWeight: "500" }, children: "\u6E05\u7A7A" })
                 }
               )
             ] })
@@ -23079,7 +23552,7 @@ function apply(ctx) {
                   Pressable,
                   {
                     accessibilityRole: "button",
-                    accessibilityLabel: "Remove",
+                    accessibilityLabel: "\u79FB\u9664",
                     onPress: () => setQueued(agentId, item.id, null),
                     children: /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(Icon2, { name: "Trash2", size: 13, color: theme.colors.foregroundMuted })
                   }
@@ -23138,7 +23611,8 @@ function apply(ctx) {
           height: "100%",
           width: "100%",
           overflowY: "auto",
-          backgroundColor: theme.colors.surface0
+          backgroundColor: theme.colors.surface0,
+          ...CRISP_TEXT2
         },
         children: /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(
           GalleryScreen,
@@ -23159,7 +23633,7 @@ function apply(ctx) {
         name: "sidebar.panellist",
         id: "genui-gallery",
         order: 30,
-        label: () => "Gen-UI Gallery"
+        label: () => "Gen-UI \u7EC4\u4EF6\u753B\u5ECA"
       },
       GalleryPanelIcon
     )
@@ -23170,7 +23644,7 @@ function apply(ctx) {
       {
         name: "main",
         key: "genui-gallery",
-        id: "dsh-plugin-genui/main/gallery"
+        id: "@liuxing7954/dsh-plugin-genui/main/gallery"
       },
       GalleryMainPanel
     )
@@ -23178,17 +23652,17 @@ function apply(ctx) {
   function BundleConfigView(props) {
     const theme = useDshTheme();
     if (props.view === "summary") {
-      return /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 12.5 }, children: "Interactive UI blocks, prompt instructions, auto-repair, and web lookups." });
+      return /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(Text, { style: { color: theme.colors.foregroundMuted, fontSize: 12.5 }, children: "\u5728\u5BF9\u8BDD\u4E2D\u5185\u8054\u6E32\u67D3\u4EA4\u4E92\u5F0F\u56FE\u8868\u3001\u8868\u683C\u3001\u6D41\u7A0B\u56FE\u3001\u8BA1\u5212\u4E0E\u8868\u5355\uFF0C\u652F\u6301\u81EA\u52A8\u6307\u4EE4\u6CE8\u5165\u3001\u5931\u8D25\u81EA\u52A8\u4FEE\u590D\u4E0E\u8054\u7F51\u68C0\u7D22\u914D\u7F6E\u3002" });
     }
-    return /* @__PURE__ */ (0, import_jsx_runtime19.jsx)("div", { style: { padding: 4 }, children: /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(GenUiSettingsScreen, { theme, layout: { compact: false, platform: "web" } }) });
+    return /* @__PURE__ */ (0, import_jsx_runtime19.jsx)("div", { style: { padding: 4, ...CRISP_TEXT2 }, children: /* @__PURE__ */ (0, import_jsx_runtime19.jsx)(GenUiSettingsScreen, { theme, layout: { compact: false, platform: "web" } }) });
   }
   anyCtx.slots.inject(
     "plugins.bundle.config",
     () => anyCtx.slots.register(
       {
         name: "plugins.bundle.config",
-        key: "dsh-plugin-genui",
-        id: "dsh-plugin-genui/config"
+        key: "@liuxing7954/dsh-plugin-genui",
+        id: "@liuxing7954/dsh-plugin-genui/config"
       },
       BundleConfigView
     )
@@ -23198,7 +23672,7 @@ function apply(ctx) {
     () => anyCtx.slots.register(
       {
         name: "shell.overlay",
-        id: "dsh-plugin-genui/toast"
+        id: "@liuxing7954/dsh-plugin-genui/toast"
       },
       ToastOverlay
     )
@@ -23208,8 +23682,8 @@ function apply(ctx) {
       ["commandUi", "layout"],
       (scope) => scope.commandUi?.register?.({
         name: "genui-gallery",
-        label: () => "Gen-UI Gallery",
-        description: () => "Browse all Generative UI components",
+        label: () => "Gen-UI \u7EC4\u4EF6\u753B\u5ECA",
+        description: () => "\u6D4F\u89C8\u5168\u90E8\u4EA4\u4E92\u5F0F UI \u7EC4\u4EF6\u4E0E\u5B9E\u65F6\u793A\u4F8B",
         available: () => true,
         ui: {
           kind: "action",

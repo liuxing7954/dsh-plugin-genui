@@ -1752,8 +1752,8 @@ function readJUnit(source) {
 }
 
 // shared/core/data.ts
-function dataKey(request2) {
-  return `${request2.raw ? "raw" : "load"}:${request2.path}`;
+function dataKey(request) {
+  return `${request.raw ? "raw" : "load"}:${request.path}`;
 }
 var MAX_SNIPPET_LINES = 400;
 function loadPath(arg) {
@@ -1834,7 +1834,7 @@ function collectLoads(program) {
   program.roots.forEach(visit2);
   found.sort((a, b) => a.pos.line - b.pos.line || a.pos.column - b.pos.column);
   const requests = /* @__PURE__ */ new Map();
-  for (const { request: request2 } of found) if (!requests.has(dataKey(request2))) requests.set(dataKey(request2), request2);
+  for (const { request } of found) if (!requests.has(dataKey(request))) requests.set(dataKey(request), request);
   return [...requests.values()];
 }
 function snippetRangeError(from, to) {
@@ -6090,11 +6090,11 @@ function readHar(log) {
   }
   timed.sort((a, b) => a.started - b.started);
   for (const { fields: fields2, started } of timed) {
-    const request2 = objectFields(fields2.request) ?? {};
+    const request = objectFields(fields2.request) ?? {};
     const response = objectFields(fields2.response) ?? {};
     const content2 = objectFields(response.content) ?? {};
     const timings = objectFields(fields2.timings) ?? {};
-    const url2 = label4(request2.url);
+    const url2 = label4(request.url);
     if (pageHost === null) {
       try {
         pageHost = new URL(url2).host;
@@ -6127,7 +6127,7 @@ function readHar(log) {
     drafts.push(
       draft2(requestLabel(url2, pageHost), started, started + duration3, {
         request: {
-          method: label4(request2.method) || "GET",
+          method: label4(request.method) || "GET",
           url: url2,
           status,
           statusText: label4(response.statusText),
@@ -8469,8 +8469,8 @@ function parseThreadIds(value) {
   if (ids.length > MAX_THREAD_IDS) return { ok: false, error: `Threads takes at most ${MAX_THREAD_IDS} ids` };
   return { ok: true, value: ids };
 }
-function projectRequestKey(request2) {
-  return JSON.stringify(request2);
+function projectRequestKey(request) {
+  return JSON.stringify(request);
 }
 function scopeLabel(scope) {
   switch (scope.kind) {
@@ -11801,8 +11801,8 @@ function projectRequests(roots) {
     if (Array.isArray(value)) {
       value.forEach(visit2);
     } else if (hasKind(value, "node")) {
-      const request2 = projectRequest(value);
-      if (request2?.ok) requests.set(projectRequestKey(request2.value), request2.value);
+      const request = projectRequest(value);
+      if (request?.ok) requests.set(projectRequestKey(request.value), request.value);
       Object.values(value.props).forEach(visit2);
     } else if (isPlainObject(value)) {
       Object.values(value).forEach(visit2);
@@ -11833,10 +11833,10 @@ function moreLine(shown, total2, noun) {
 function projectMarkdown(node2) {
   const text = PROJECT_TEXT[node2.type];
   if (text === void 0) return "";
-  const request2 = projectRequest(node2);
-  if (request2 === null) return "";
-  if (!request2.ok) return `_(error: ${request2.error})_`;
-  const answer = projectAnswers.get(projectRequestKey(request2.value));
+  const request = projectRequest(node2);
+  if (request === null) return "";
+  if (!request.ok) return `_(error: ${request.error})_`;
+  const answer = projectAnswers.get(projectRequestKey(request.value));
   if (answer === void 0) return text.unanswered;
   if (!answer.ok) return `**${text.title}** \xB7 _${answer.message}_`;
   if ("scope" in answer) return changesMarkdown(answer);
@@ -12095,11 +12095,11 @@ function environmentGit(environment) {
   if (pull !== null && !pull.ok) pr = "pull request unknown";
   else if (pull !== null && pull.pullRequest === null) pr = "no pull request";
   else if (pull !== null && pull.pullRequest !== null) {
-    const request2 = pull.pullRequest;
-    const url2 = webUrl3(request2.url, ["https:"]);
-    const label5 = `#${request2.number}`;
-    const checks = request2.state === "open" || request2.state === "draft" ? `, ${CHECKS_LABEL[request2.checks.state].toLowerCase()}` : "";
-    pr = `PR ${url2 === null ? label5 : link(label5, url2)} ${PR_STATE_LABEL[request2.state]}${checks}`;
+    const request = pull.pullRequest;
+    const url2 = webUrl3(request.url, ["https:"]);
+    const label5 = `#${request.number}`;
+    const checks = request.state === "open" || request.state === "draft" ? `, ${CHECKS_LABEL[request.checks.state].toLowerCase()}` : "";
+    pr = `PR ${url2 === null ? label5 : link(label5, url2)} ${PR_STATE_LABEL[request.state]}${checks}`;
   }
   return [uncommittedLabel(checkout), position, pr];
 }
@@ -12319,9 +12319,9 @@ function benchmarkMarkdown(results, unit) {
   );
 }
 function spanLine(span2, critical) {
-  const request2 = span2.request;
-  const status = request2 === null ? "" : request2.status > 0 ? ` ${request2.status}` : ` ${request2.failure ?? "failed"}`;
-  const size = request2 === null ? null : request2.transfer ?? request2.size;
+  const request = span2.request;
+  const status = request === null ? "" : request.status > 0 ? ` ${request.status}` : ` ${request.failure ?? "failed"}`;
+  const size = request === null ? null : request.transfer ?? request.size;
   const parts = [`${formatMs(span2.start)} \u2192 ${formatMs(span2.end)} (${formatMs(span2.end - span2.start)})`, size === null ? "" : formatBytes(size), span2.detail ?? ""].filter((part) => part !== "");
   return `${"  ".repeat(span2.depth)}- ${span2.failed ? "\u{1F534} " : ""}\`${span2.name}\`${status} \xB7 ${parts.join(" \xB7 ")}${critical ? " \u25C6" : ""}`;
 }
@@ -13151,10 +13151,12 @@ function resolvePluginRoot() {
           cachedPluginRoot = entryDir;
           return entryDir;
         }
-        const directPkg = path.join(entryDir, "node_modules", "dsh-plugin-genui");
-        if (hasGallery(directPkg)) {
-          cachedPluginRoot = directPkg;
-          return directPkg;
+        for (const pkgName of ["@liuxing7954/dsh-plugin-genui", "dsh-plugin-genui"]) {
+          const directPkg = path.join(entryDir, "node_modules", pkgName);
+          if (hasGallery(directPkg)) {
+            cachedPluginRoot = directPkg;
+            return directPkg;
+          }
         }
       }
     } catch {
@@ -13218,12 +13220,12 @@ async function describeExample(name2) {
 ${source}
 \`\`\``];
   const program = compile(source).program;
-  for (const request2 of program === null ? [] : collectLoads(program)) {
-    const loaded = await loadGalleryFile(request2.path, { raw: true });
+  for (const request of program === null ? [] : collectLoads(program)) {
+    const loaded = await loadGalleryFile(request.path, { raw: true });
     if (!loaded.ok || typeof loaded.value !== "string") continue;
     const text = loaded.value.trim();
     const shown = text.length > DATA_PREVIEW_CHARS ? `${text.slice(0, DATA_PREVIEW_CHARS)}\u2026` : text;
-    parts.push(`"${request2.path}" in this example holds:
+    parts.push(`"${request.path}" in this example holds:
 ${shown}`);
   }
   return parts.join("\n");
@@ -14111,21 +14113,21 @@ async function readProjectEnvironment(bridge, agentId, environmentId) {
   return readWorkspaceDetail(ws.id, ws.workspaceDirectory);
 }
 function createProjectReader(bridge, agentId) {
-  return (request2) => {
-    switch (request2.kind) {
+  return (request) => {
+    switch (request.kind) {
       case "changes":
         return readProjectChanges(
           bridge,
           agentId,
-          request2.target.kind === "commit" ? request2.target.sha : request2.target.kind === "uncommitted" ? "uncommitted" : null,
-          request2.paths
+          request.target.kind === "commit" ? request.target.sha : request.target.kind === "uncommitted" ? "uncommitted" : null,
+          request.paths
         );
       case "commits":
         return readProjectCommits(bridge, agentId);
       case "pullRequest":
         return readProjectPullRequest(bridge, agentId);
       case "threads":
-        return readProjectThreads(bridge, agentId, request2.ids);
+        return readProjectThreads(bridge, agentId, request.ids);
       case "environments":
         return readProjectEnvironments(bridge, agentId, true);
     }
@@ -14141,7 +14143,7 @@ async function rootsMarkdown(roots, find, project) {
   const requests = project === void 0 ? [] : projectRequests(roots);
   const [images, answers] = await Promise.all([
     findImages(roots, find),
-    Promise.all(requests.map(async (request2) => [projectRequestKey(request2), await project(request2)]))
+    Promise.all(requests.map(async (request) => [projectRequestKey(request), await project(request)]))
   ]);
   return toMarkdownWithProject(roots, images, new Map(answers));
 }
@@ -14173,7 +14175,7 @@ function appPointer(html) {
 async function uiMarkdown(spec, load, find, project) {
   const { program } = compileStreaming(spec);
   const requests = program === null ? [] : collectLoads(program);
-  const data = new Map(await Promise.all(requests.map(async (request2) => [dataKey(request2), await load(request2)])));
+  const data = new Map(await Promise.all(requests.map(async (request) => [dataKey(request), await load(request)])));
   const compiled = compile(spec);
   if (compiled.program === null) return specToMarkdown(spec, data);
   const { roots } = evaluate(compiled.program, initialState(compiled.program, data), data);
@@ -14213,11 +14215,11 @@ async function specProblems(spec, load) {
 ${formatDiagnostics(compiled.diagnostics)}`], roots: null };
   }
   const requests = collectLoads(compiled.program);
-  const loaded = await Promise.all(requests.map(async (request2) => [request2, await load(request2)]));
-  const data = new Map(loaded.map(([request2, result]) => [dataKey(request2), result]));
+  const loaded = await Promise.all(requests.map(async (request) => [request, await load(request)]));
+  const data = new Map(loaded.map(([request, result]) => [dataKey(request), result]));
   const { roots, diagnostics } = evaluate(compiled.program, initialState(compiled.program, data), data);
   const problems = [
-    ...loaded.flatMap(([request2, result]) => result.ok ? [] : [`${request2.path}: ${result.error}`]),
+    ...loaded.flatMap(([request, result]) => result.ok ? [] : [`${request.path}: ${result.error}`]),
     ...diagnostics.length > 0 ? [formatDiagnostics(diagnostics)] : []
   ];
   return { problems, roots };
@@ -14299,7 +14301,7 @@ function createRenderUiTool(bridge) {
       const agentId = exec?.agent?.session?.id ?? exec?.sessionId ?? exec?.agentId ?? "__unknown__";
       const checked = await specProblems(
         spec,
-        (request2) => loadAgentFile(bridge, agentId, request2.path, request2)
+        (request) => loadAgentFile(bridge, agentId, request.path, request)
       );
       const problems = checked.roots !== null && actionsOnly(checked.roots) ? [
         ...checked.problems,
@@ -34245,9 +34247,14 @@ function declaresImage(contentType) {
 }
 
 // server/web/net.ts
+import { execFileSync } from "node:child_process";
 import { lookup as dnsLookup } from "node:dns";
-import { Agent, request } from "node:https";
+import {
+  request as httpRequest
+} from "node:http";
+import { Agent, request as httpsRequest } from "node:https";
 import { isIP as isIP2 } from "node:net";
+import { connect as tlsConnect } from "node:tls";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
 // server/web/address.ts
@@ -34316,7 +34323,9 @@ function isPublicAddress(address) {
 // server/web/net.ts
 var USER_AGENT = "bb-plugin-genui/0.1 (Generative UI plugin for bb; https://getbb.app)";
 var MAX_REDIRECTS = 5;
-var IDLE_MS = 8e3;
+var IDLE_MS = 6e3;
+var SYSTEM_PROXY_TTL_MS = 6e4;
+var LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1"];
 var Refused = class extends Error {
 };
 var publicLookup = ((hostname3, options, callback) => {
@@ -34341,6 +34350,78 @@ function refusal(url2) {
   const host = url2.hostname.startsWith("[") ? url2.hostname.slice(1, -1) : url2.hostname;
   if (host === "") return "the link has no host";
   if (isIP2(host) !== 0 && !isPublicAddress(host)) return `${host} is not on the public internet`;
+  return null;
+}
+var systemProxyCache = null;
+function bareHost(host) {
+  return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+}
+function normalizeNoProxyEntry(entry) {
+  let value = entry.trim().toLowerCase();
+  if (value === "") return "";
+  if (value === "*") return "*";
+  if (value.startsWith("[")) {
+    const end = value.indexOf("]");
+    return end > 0 ? value.slice(1, end) : "";
+  }
+  value = value.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/\/.*$/, "");
+  if (value.split(":").length === 2) value = value.slice(0, value.indexOf(":"));
+  return value.replace(/^\*\.?/, "").replace(/^\./, "");
+}
+function noProxyEntries(env) {
+  const raw = env.NO_PROXY ?? env.no_proxy ?? "";
+  const entries = raw.split(",").map(normalizeNoProxyEntry).filter((entry) => entry !== "");
+  return [...LOCAL_HOSTS, ...entries];
+}
+function bypassed(host, entries) {
+  const name2 = bareHost(host).toLowerCase();
+  if (name2 === "") return false;
+  for (const entry of entries) {
+    if (entry === "*") return true;
+    if (name2 === entry) return true;
+    if (name2.endsWith(`.${entry}`)) return true;
+  }
+  return false;
+}
+function configuredProxy(env) {
+  for (const name2 of ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]) {
+    const value = env[name2];
+    if (value !== void 0 && value.trim() !== "") return value.trim();
+  }
+  return "";
+}
+function systemProxy() {
+  const now = Date.now();
+  if (systemProxyCache !== null && now - systemProxyCache.at < SYSTEM_PROXY_TTL_MS) {
+    return systemProxyCache.value;
+  }
+  let value = null;
+  try {
+    const out = execFileSync("scutil", ["--proxy"], { timeout: 1e3, encoding: "utf8" });
+    const enabled = /HTTPSEnable\s*:\s*1\b/.test(out);
+    const host = /HTTPSProxy\s*:\s*(\S+)/.exec(out)?.[1];
+    const port = /HTTPSPort\s*:\s*(\d+)/.exec(out)?.[1];
+    if (enabled && host !== void 0 && port !== void 0) {
+      value = new URL(`http://${bareHost(host)}:${port}`);
+    }
+  } catch {
+    value = null;
+  }
+  systemProxyCache = { at: now, value };
+  return value;
+}
+function resolveProxyUrl(targetHost, env = process.env, platform = process.platform) {
+  if (targetHost === "" || bypassed(targetHost, noProxyEntries(env))) return null;
+  const configured = configuredProxy(env);
+  if (configured !== "") {
+    try {
+      const url2 = new URL(configured.includes("://") ? configured : `http://${configured}`);
+      return url2.protocol === "http:" || url2.protocol === "https:" ? url2 : null;
+    } catch {
+      return null;
+    }
+  }
+  if (platform === "darwin") return systemProxy();
   return null;
 }
 function failure3(cause, deadline) {
@@ -34369,7 +34450,7 @@ function decode4(body, encoding, maxBytes) {
       throw new Error(`unsupported content encoding ${encoding}`);
   }
 }
-function hop(url2, options, deadline) {
+function perform(url2, extra, options, deadline) {
   return new Promise((resolve) => {
     let settled = false;
     const settle2 = (result) => {
@@ -34378,14 +34459,13 @@ function hop(url2, options, deadline) {
         resolve(result);
       }
     };
-    const req = request(
+    const req = httpsRequest(
       url2.href,
       {
         method: "GET",
-        agent,
-        lookup: publicLookup,
         signal: deadline,
         timeout: IDLE_MS,
+        ...extra,
         headers: {
           "user-agent": USER_AGENT,
           accept: options.accept,
@@ -34440,6 +34520,85 @@ function hop(url2, options, deadline) {
     req.end();
   });
 }
+function openTunnel(proxy, host, deadline) {
+  return new Promise((resolve, reject) => {
+    const secure = proxy.protocol === "https:";
+    const port = proxy.port === "" ? secure ? 443 : 80 : Number(proxy.port);
+    const authority = `${host}:443`;
+    const headers = { host: authority };
+    if (proxy.username !== "" || proxy.password !== "") {
+      const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+      headers["proxy-authorization"] = `Basic ${Buffer.from(credentials).toString("base64")}`;
+    }
+    let settled = false;
+    const fail = (cause) => {
+      if (settled) return;
+      settled = true;
+      reject(cause instanceof Error ? cause : new Error(String(cause)));
+    };
+    const requestOptions = {
+      host: bareHost(proxy.hostname),
+      port,
+      method: "CONNECT",
+      path: authority,
+      headers,
+      signal: deadline,
+      timeout: IDLE_MS,
+      ...secure ? { servername: bareHost(proxy.hostname) } : {}
+    };
+    const req = (secure ? httpsRequest : httpRequest)(requestOptions);
+    req.on("connect", (res, socket, head) => {
+      const status = res.statusCode ?? 0;
+      if (status !== 200) {
+        socket.destroy();
+        fail(new Error(`the proxy answered CONNECT with ${status}`));
+        return;
+      }
+      if (head.length > 0) socket.unshift(head);
+      const tls = tlsConnect({ socket, servername: host, ALPNProtocols: ["http/1.1"] });
+      tls.setTimeout(IDLE_MS, () => tls.destroy(new Error("the host stopped responding")));
+      tls.once("secureConnect", () => {
+        if (settled) {
+          tls.destroy();
+          return;
+        }
+        settled = true;
+        resolve(tls);
+      });
+      tls.once("error", fail);
+    });
+    req.on("timeout", () => req.destroy(new Error("the proxy stopped responding")));
+    req.on("error", fail);
+    req.end();
+  });
+}
+async function proxiedHop(url2, proxy, options, deadline) {
+  const host = bareHost(url2.hostname);
+  let socket;
+  try {
+    socket = await openTunnel(proxy, host, deadline);
+  } catch (cause) {
+    return { kind: "proxy-failed", error: failure3(cause, deadline) };
+  }
+  if (deadline.aborted) {
+    socket.destroy();
+    return { kind: "failed", error: "the request timed out" };
+  }
+  const tunnel = new Agent({ keepAlive: false });
+  tunnel.createConnection = () => socket;
+  socket.once("close", () => tunnel.destroy());
+  return perform(url2, { agent: tunnel }, options, deadline);
+}
+function hop(url2, options, deadline) {
+  const proxy = options.directOnly === true ? null : resolveProxyUrl(url2.hostname);
+  if (proxy === null) {
+    return perform(url2, { agent, lookup: publicLookup }, options, deadline);
+  }
+  return proxiedHop(url2, proxy, options, deadline).then((result) => {
+    if (result.kind !== "proxy-failed" || deadline.aborted) return result;
+    return perform(url2, { agent, lookup: publicLookup }, options, deadline);
+  });
+}
 async function safeGet(input2, options) {
   let url2;
   try {
@@ -34455,7 +34614,7 @@ async function safeGet(input2, options) {
       const refused = refusal(url2);
       if (refused !== null) return { ok: false, error: refused };
       const result = await hop(url2, options, deadline);
-      if (result.kind === "failed") return { ok: false, error: result.error };
+      if (result.kind === "failed" || result.kind === "proxy-failed") return { ok: false, error: result.error };
       if (result.kind === "done") {
         return { ok: true, status: result.status, url: url2.href, headers: result.headers, body: result.body };
       }
@@ -34481,7 +34640,33 @@ var IMAGE_TTL_MS = 7 * DAY_MS2;
 var FOUND_TTL_MS = 30 * DAY_MS2;
 var MISS_TTL_MS = DAY_MS2;
 var GEOCODE_SPACING_MS = 1100;
+var TILE_TIMEOUT_MS = 6e3;
 var MAX_TILE_ZOOM = 19;
+var TILE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"];
+var BLANK_TILE_BYTES = 512;
+var CHINA_BOUNDS = { west: 73, east: 135.5, south: 17.5, north: 54.5 };
+function insideChina(z2, x, y) {
+  const span2 = 2 ** z2;
+  const lng = (x + 0.5) / span2 * 360 - 180;
+  const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + 0.5) / span2))) * 180 / Math.PI;
+  return lng >= CHINA_BOUNDS.west && lng <= CHINA_BOUNDS.east && lat >= CHINA_BOUNDS.south && lat <= CHINA_BOUNDS.north;
+}
+var TILE_SOURCES = [
+  {
+    id: "amap",
+    directOnly: true,
+    applies: insideChina,
+    url: (z2, x, y) => `https://webrd0${(x + y) % 4 + 1}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=${x}&y=${y}&z=${z2}`
+  },
+  {
+    id: "osm",
+    directOnly: false,
+    url: (z2, x, y) => `https://tile.openstreetmap.org/${z2}/${x}/${y}.png`
+  }
+];
+function isTileMime(mime) {
+  return mime !== null && TILE_MIME_TYPES.includes(mime);
+}
 var OFF = {
   ok: false,
   off: true,
@@ -34542,7 +34727,7 @@ function createWebLookups(isEnabled, isOnSync) {
     }
   }
   const images = limiter(4);
-  const tiles = limiter(2);
+  const tiles = limiter(4);
   const api = limiter(2);
   let nextGeocodeAt = 0;
   const imageRequest = {
@@ -34553,7 +34738,7 @@ function createWebLookups(isEnabled, isOnSync) {
   const jsonRequest = {
     accept: "application/json",
     maxBytes: 2 * 1024 * 1024,
-    timeoutMs: 15e3
+    timeoutMs: 1e4
   };
   async function image(input2) {
     if (!await isEnabled()) return OFF;
@@ -34641,40 +34826,68 @@ function createWebLookups(isEnabled, isOnSync) {
       return found === null ? notFound : { ok: true, ...found };
     });
   }
+  function storedMime(meta3) {
+    const value = meta3.mime;
+    return typeof value === "string" && isTileMime(value) ? value : "image/png";
+  }
+  function staleTile(hit, meta3) {
+    return { ok: true, dataUrl: dataUrl(storedMime(meta3), hit.body) };
+  }
   async function tile(z2, x, y) {
     if (!await isEnabled()) return OFF;
     const span2 = 2 ** z2;
     if (![z2, x, y].every(Number.isInteger) || z2 < 0 || z2 > MAX_TILE_ZOOM || x < 0 || y < 0 || x >= span2 || y >= span2) {
       return { ok: false, error: "no such tile" };
     }
-    const key = `tile:${z2}/${x}/${y}`;
+    const key = `tile:v2:${z2}/${x}/${y}`;
     return once(key, async () => {
       const hit = cached2(key);
       const meta3 = hit === null ? {} : metaOf(hit);
-      if (hit !== null && !hit.expired) return { ok: true, dataUrl: dataUrl("image/png", hit.body) };
-      const validators = {};
-      if (hit !== null && typeof meta3.etag === "string") validators["if-none-match"] = meta3.etag;
-      if (hit !== null && typeof meta3.lastModified === "string") validators["if-modified-since"] = meta3.lastModified;
-      const fetched = await tiles(
-        () => safeGet(`https://tile.openstreetmap.org/${z2}/${x}/${y}.png`, {
-          accept: "image/png",
-          maxBytes: 1024 * 1024,
-          timeoutMs: 15e3,
-          headers: validators
-        })
-      );
-      if (!fetched.ok) return hit !== null ? { ok: true, dataUrl: dataUrl("image/png", hit.body) } : fetched;
-      if (fetched.status === 304 && hit !== null) {
-        store(() => cache.renew(key, hit.meta, TILE_TTL_MS));
-        return { ok: true, dataUrl: dataUrl("image/png", hit.body) };
+      if (hit !== null && !hit.expired) {
+        return { ok: true, dataUrl: dataUrl(storedMime(meta3), hit.body) };
       }
-      if (sniffImage(fetched.body) !== "image/png") {
-        return { ok: false, error: "the tile server sent something other than a png" };
+      let lastError = "no tile server answered";
+      for (const [index, source] of TILE_SOURCES.entries()) {
+        if (source.applies !== void 0 && !source.applies(z2, x, y)) continue;
+        const validators = {};
+        if (hit !== null && meta3.source === source.id) {
+          if (typeof meta3.etag === "string") validators["if-none-match"] = meta3.etag;
+          if (typeof meta3.lastModified === "string") validators["if-modified-since"] = meta3.lastModified;
+        }
+        const fetched = await tiles(
+          () => safeGet(source.url(z2, x, y), {
+            accept: "image/png,image/jpeg,image/webp",
+            maxBytes: 1024 * 1024,
+            timeoutMs: TILE_TIMEOUT_MS,
+            headers: validators,
+            directOnly: source.directOnly
+          })
+        );
+        if (!fetched.ok) {
+          lastError = fetched.error;
+          continue;
+        }
+        if (fetched.status === 304 && hit !== null) {
+          store(() => cache.renew(key, hit.meta, TILE_TTL_MS));
+          return staleTile(hit, meta3);
+        }
+        const mime = sniffImage(fetched.body);
+        if (!isTileMime(mime)) {
+          lastError = "the tile server sent something that is not a png, jpeg or webp image";
+          continue;
+        }
+        if (index < TILE_SOURCES.length - 1 && fetched.body.length < BLANK_TILE_BYTES) {
+          lastError = "the tile server returned an empty tile";
+          continue;
+        }
+        const etag = fetched.headers.etag;
+        const lastModified = fetched.headers["last-modified"];
+        store(
+          () => cache.put(key, fetched.body, JSON.stringify({ mime, etag, lastModified, source: source.id }), TILE_TTL_MS)
+        );
+        return { ok: true, dataUrl: dataUrl(mime, fetched.body) };
       }
-      const etag = fetched.headers.etag;
-      const lastModified = fetched.headers["last-modified"];
-      store(() => cache.put(key, fetched.body, JSON.stringify({ etag, lastModified }), TILE_TTL_MS));
-      return { ok: true, dataUrl: dataUrl("image/png", fetched.body) };
+      return hit !== null ? staleTile(hit, meta3) : { ok: false, error: lastError };
     });
   }
   return { image, search, geocode, tile, isOn: isOnSync };
@@ -35299,13 +35512,13 @@ function rejectJson(response, status, error62) {
 function primeOwnerScope(ctx) {
   scopeOf(ctx);
 }
-function allowOwnerRequest(ctx, request2, response) {
+function allowOwnerRequest(ctx, request, response) {
   try {
     const connection = ownerConnection(ctx);
     if (!connection || typeof connection.admit !== "function") {
       return rejectJson(response, 503, "Host owner authentication is unavailable.");
     }
-    const admission = connection.admit(request2);
+    const admission = connection.admit(request);
     if (typeof admission?.then === "function") {
       Promise.resolve(admission).catch(() => {
       });
@@ -35333,8 +35546,8 @@ function allowOwnerRequest(ctx, request2, response) {
   }
   return true;
 }
-function isOriginAllowed(request2) {
-  const originHeader = request2.headers.origin;
+function isOriginAllowed(request) {
+  const originHeader = request.headers.origin;
   const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
   if (!origin) return true;
   if (origin === "null") return true;
@@ -35345,7 +35558,7 @@ function isOriginAllowed(request2) {
     return false;
   }
   if (parsed.protocol === "app:") return true;
-  const hostHeader = request2.headers.host;
+  const hostHeader = request.headers.host;
   const expectedHost = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
   if (expectedHost && parsed.host.toLowerCase() === expectedHost.toLowerCase()) {
     return true;
@@ -35416,7 +35629,7 @@ var SettingsStore = class {
 };
 
 // src/dsh/server.ts
-var name = "dsh-plugin-genui";
+var name = "@liuxing7954/dsh-plugin-genui";
 var inject = [];
 var API_PATH = "/genui/api";
 var MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -35474,7 +35687,7 @@ function buildRpcHandlers(server) {
       def: renderMarkdownRpc,
       handle: ({ agentId, text }) => renderReplyMarkdown(
         text,
-        (request2) => loadAgentFile(bridge, agentId, request2.path, request2),
+        (request) => loadAgentFile(bridge, agentId, request.path, request),
         async (query) => {
           const res = await lookups.search(query);
           return res.ok ? res.image : null;
@@ -35484,7 +35697,7 @@ function buildRpcHandlers(server) {
     },
     {
       def: checkUiRpc,
-      handle: ({ agentId, spec }) => checkSpec(spec, (request2) => loadAgentFile(bridge, agentId, request2.path, request2))
+      handle: ({ agentId, spec }) => checkSpec(spec, (request) => loadAgentFile(bridge, agentId, request.path, request))
     },
     {
       def: uiExamplesRpc,
@@ -35775,10 +35988,10 @@ function apply(ctx, config2) {
   try {
     anyCtx.inject(["shellEnv"], (scope) => {
       const dispose = scope.shellEnv?.register?.({
-        name: "dsh-plugin-genui",
+        name: "@liuxing7954/dsh-plugin-genui",
         variables: {
           DSH_THREAD_STORAGE: {
-            description: "Per-session scratch directory readable by Generative UI Load(), Image(), and Audio()."
+            description: "\u672C\u4F1A\u8BDD\u7684\u4E34\u65F6\u76EE\u5F55\uFF0C\u4F9B\u4EA4\u4E92\u5F0F UI \u7684 Load()\u3001Image() \u4E0E Audio() \u8BFB\u53D6\u3002"
           }
         },
         resolve(exec) {
@@ -35855,7 +36068,7 @@ function apply(ctx, config2) {
           }
           const prompt = await repairRequest(
             text,
-            (request2) => loadAgentFile(bridge, session.id, request2.path, request2)
+            (request) => loadAgentFile(bridge, session.id, request.path, request)
           );
           if (!prompt) return;
           rememberKeyBounded(repairedKeys, dedupeKey, MAX_REPAIRED_KEYS);
@@ -35880,8 +36093,8 @@ function apply(ctx, config2) {
     anyCtx.inject(["commands"], (scope) => {
       const disposeGenui = scope.commands?.register?.({
         name: "genui",
-        description: "Send Generative UI formatting instructions (and optional prompt) to the current agent",
-        input: { hint: "[optional prompt]" },
+        description: "\u5411\u5F53\u524D\u667A\u80FD\u4F53\u53D1\u9001\u4EA4\u4E92\u5F0F UI \u683C\u5F0F\u89C4\u8303\uFF08\u53EF\u9644\u5E26\u63D0\u793A\u8BCD\uFF09",
+        input: { hint: "[\u53EF\u9009\u63D0\u793A\u8BCD]" },
         handler: async (invocation) => {
           const s = store.read();
           const instructions = buildFullInstructions(s.webLookups, parseFolders(s.extraFolders));
@@ -35896,7 +36109,7 @@ ${instructions}
 
 Reply briefly to confirm you are ready to answer with \`\`\`ui blocks.`;
           if (!invocation?.agent || typeof invocation.agent.followup !== "function") {
-            return { kind: "error", text: "No active agent session available." };
+            return { kind: "error", text: "\u5F53\u524D\u6CA1\u6709\u53EF\u7528\u7684\u667A\u80FD\u4F53\u4F1A\u8BDD\u3002" };
           }
           await invocation.agent.followup({
             id: randomUUID(),
@@ -35906,14 +36119,14 @@ Reply briefly to confirm you are ready to answer with \`\`\`ui blocks.`;
           });
           return {
             kind: "success",
-            text: extraPrompt ? "Sent Generative UI instructions with your prompt." : "Generative UI instructions sent to the agent."
+            text: extraPrompt ? "\u5DF2\u53D1\u9001\u4EA4\u4E92\u5F0F UI \u6307\u4EE4\uFF0C\u5E76\u9644\u5E26\u4F60\u7684\u63D0\u793A\u8BCD\u3002" : "\u5DF2\u5411\u667A\u80FD\u4F53\u53D1\u9001\u4EA4\u4E92\u5F0F UI \u6307\u4EE4\u3002"
           };
         }
       });
       const disposeDemo = scope.commands?.register?.({
         name: "genui-demo",
-        description: "Render a live Generative UI gallery example directly in chat",
-        input: { hint: "[ComponentName]" },
+        description: "\u5728\u5BF9\u8BDD\u4E2D\u76F4\u63A5\u6E32\u67D3\u4E00\u4E2A\u5B9E\u65F6\u4EA4\u4E92\u5F0F UI \u753B\u5ECA\u793A\u4F8B",
+        input: { hint: "[\u7EC4\u4EF6\u540D]" },
         handler: async (invocation) => {
           try {
             const rawInput = typeof invocation?.rawInput === "string" ? invocation.rawInput.trim() : "";
