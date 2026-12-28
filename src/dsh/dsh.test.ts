@@ -361,6 +361,78 @@ describe("dsh render_ui tool & Cordis apply() wiring", () => {
       await onStopping!({ agent: { session: stoppingSession, steer: mockAgent.steer }, turn: 7, signal: new AbortController().signal });
       expect(steers).toHaveLength(1);
 
+      // A rewritten but still-broken block later in the same turn must not loop.
+      const loopSession = {
+        id: "sess_apply_1",
+        header: {},
+        snapshotEvents: () => [
+          { type: "user/message", data: { message: { content: [{ type: "text", text: "draw more" }] } } },
+          {
+            type: "assistant/message",
+            data: { message: { id: "m3", content: [{ type: "text", text: "```ui\nBogusCard(\"still bad\")\n```" }] } },
+          },
+        ],
+      };
+      await onStopping!({ agent: { session: loopSession, steer: mockAgent.steer }, turn: 7, signal: new AbortController().signal });
+      expect(steers).toHaveLength(1);
+      await onSessionEvent!(stoppingSession, {
+        type: "turn/end",
+        data: { turn: 7, reason: { kind: "completed" } },
+      });
+      expect(followups).toHaveLength(1);
+
+      // DSH 0.4 logs `user/message` as the UserMessage itself (not under `.message`).
+      // A normal direct-shape user prompt still gets diagnosed.
+      const dsh04PromptSession = {
+        id: "sess_apply_1",
+        header: {},
+        snapshotEvents: () => [
+          { type: "user/message", data: { role: "user", content: [{ type: "text", text: "draw a card" }] } },
+          {
+            type: "assistant/message",
+            data: { message: { id: "m4", content: [{ type: "text", text: "```ui\nBogusCard(\"direct shape\")\n```" }] } },
+          },
+        ],
+      };
+      await onStopping!({
+        agent: { session: dsh04PromptSession, steer: mockAgent.steer },
+        turn: 9,
+        signal: new AbortController().signal,
+      });
+      expect(steers).toHaveLength(2);
+      expect(steers[1].content[0].text.startsWith(REPAIR_MARKER)).toBe(true);
+
+      // Our own repair prompt is a user message in DSH 0.4. It must stop the
+      // feedback cycle even when the agent's rewritten block is still broken.
+      const dsh04RepairSession = {
+        id: "sess_apply_1",
+        header: {},
+        snapshotEvents: () => [
+          {
+            type: "user/message",
+            data: {
+              role: "user",
+              content: [{ type: "text", text: `${REPAIR_MARKER} Your last reply has broken blocks.` }],
+            },
+          },
+          {
+            type: "assistant/message",
+            data: { message: { id: "m5", content: [{ type: "text", text: "```ui\nBogusCard(\"still bad after repair\")\n```" }] } },
+          },
+        ],
+      };
+      await onStopping!({
+        agent: { session: dsh04RepairSession, steer: mockAgent.steer },
+        turn: 10,
+        signal: new AbortController().signal,
+      });
+      expect(steers).toHaveLength(2);
+      await onSessionEvent!(dsh04RepairSession, {
+        type: "turn/end",
+        data: { turn: 10, reason: { kind: "completed" } },
+      });
+      expect(followups).toHaveLength(1);
+
       // An aborted turn is left alone.
       const aborted = new AbortController();
       aborted.abort();
@@ -369,7 +441,7 @@ describe("dsh render_ui tool & Cordis apply() wiring", () => {
         turn: 8,
         signal: aborted.signal,
       });
-      expect(steers).toHaveLength(1);
+      expect(steers).toHaveLength(2);
     } finally {
       if (prevHome === undefined) delete process.env.DSH_HOME;
       else process.env.DSH_HOME = prevHome;

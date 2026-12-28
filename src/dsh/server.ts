@@ -419,7 +419,11 @@ function collectAssistantReply(events: readonly any[]): {
     }
   }
   if (lastUserIdx >= 0) {
-    const userMsg = events[lastUserIdx]?.data?.message;
+    const data = events[lastUserIdx]?.data;
+    // DSH 0.4 logs `user/message` as the UserMessage itself; older fixtures
+    // and runtimes wrapped it under `.message`. Read either shape so the
+    // "[genui] ..." guard below actually recognises its own repair request.
+    const userMsg = data?.message ?? data;
     const userBlocks = Array.isArray(userMsg?.content) ? userMsg.content : [];
     for (const block of userBlocks) {
       if (block?.type === "text" && typeof block.text === "string" && block.text.trimStart().startsWith(REPAIR_MARKER)) {
@@ -589,7 +593,7 @@ export function apply(ctx: Context, config: unknown): void {
   // 4. Auto-repair broken ```ui blocks: steer diagnostics at turn-stopping
   // (same turn), with the turn/end follow-up as the cross-turn fallback.
   const repairedKeys = new Set<string>();
-  const repairedSameTurn = new Set<string>();
+  const repairedTurns = new Set<string>();
   const repairPromptFor = async (
     sessionId: string,
     events: unknown,
@@ -617,6 +621,9 @@ export function apply(ctx: Context, config: unknown): void {
           if (event?.type !== "turn/end") return;
           if (event?.data?.reason?.kind !== "completed") return;
           if (!session?.id || session?.header?.parentSession) return;
+          const turn = typeof event?.data?.turn === "number" ? event.data.turn : null;
+          const turnKey = turn === null ? null : `${session.id}:${turn}`;
+          if (turnKey !== null && repairedTurns.has(turnKey)) return;
 
           const found = await repairPromptFor(session.id, session.snapshotEvents?.());
           if (!found) return;
@@ -624,6 +631,7 @@ export function apply(ctx: Context, config: unknown): void {
           if (repairedKeys.has(dedupeKey)) return;
 
           rememberKeyBounded(repairedKeys, dedupeKey, MAX_REPAIRED_KEYS);
+          if (turnKey !== null) rememberKeyBounded(repairedTurns, turnKey, MAX_REPAIRED_KEYS);
           const agent = scope.agents?.get?.(session.id);
           if (!agent || typeof agent.followup !== "function") return;
           await agent.followup({
@@ -646,13 +654,17 @@ export function apply(ctx: Context, config: unknown): void {
           const session = agent?.session;
           if (!agent || !session?.id || session?.header?.parentSession) return;
           if (payload?.signal?.aborted) return;
+          const turn = payload?.turn ?? "?";
+          const turnKey = `${session.id}:${turn}`;
+          // One steer per turn: a model that rewrites a broken fence into
+          // another broken fence must not keep feeding diagnostics back in a
+          // loop until the turn finally ends.
+          if (repairedTurns.has(turnKey)) return;
 
           const found = await repairPromptFor(session.id, session.snapshotEvents?.());
           if (!found) return;
 
-          const turnKey = `${session.id}:${payload?.turn ?? "?"}:${found.key}`;
-          if (repairedSameTurn.has(turnKey)) return;
-          rememberKeyBounded(repairedSameTurn, turnKey, MAX_REPAIRED_KEYS);
+          rememberKeyBounded(repairedTurns, turnKey, MAX_REPAIRED_KEYS);
           try {
             agent.steer?.({
               id: randomUUID(),
