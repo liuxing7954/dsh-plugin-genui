@@ -18,8 +18,9 @@ function scopeOf(ctx: AdmissionContext | undefined): any {
   if (cached) return cached.child;
   const state: { child?: any } = {};
   ownerScopes.set(ctx, state);
+  const authenticationKey = authenticationServiceKey(ctx);
   try {
-    ctx.inject(["connection", "connection.authentication"], (child: any) => {
+    ctx.inject(["connection", authenticationKey], (child: any) => {
       state.child = child;
       return () => {
         if (state.child === child) state.child = undefined;
@@ -29,6 +30,26 @@ function scopeOf(ctx: AdmissionContext | undefined): any {
     ownerScopes.delete(ctx);
   }
   return state.child;
+}
+
+/**
+ * Pick the authentication service key this runtime knows.
+ * DSH 0.4 renamed the associated key to `connection:authentication`; older
+ * releases only know `connection.authentication`. 0.4 still normalizes the
+ * historical dot key, so falling back to it keeps old profiles working.
+ */
+function authenticationServiceKey(ctx: AdmissionContext): string {
+  try {
+    if (ctx.get?.("connection:authentication") !== undefined) return "connection:authentication";
+  } catch {
+    // Lookup failed; try the historical key below.
+  }
+  try {
+    if (ctx.get?.("connection.authentication") !== undefined) return "connection.authentication";
+  } catch {
+    // Lookup failed; the historical key is still understood by DSH 0.4.
+  }
+  return "connection.authentication";
 }
 
 function pickConnection(candidate: any): OwnerConnection | undefined {
@@ -66,7 +87,7 @@ function rejectJson(response: ServerResponse, status: number, error: string): fa
 
 /**
  * Prime the injected scope at mount so the first privileged request resolves
- * `connection.authentication` cleanly instead of failing once and succeeding later.
+ * the authentication service cleanly instead of failing once and succeeding later.
  */
 export function primeOwnerScope(ctx: AdmissionContext | undefined): void {
   scopeOf(ctx);

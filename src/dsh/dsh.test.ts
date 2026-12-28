@@ -826,7 +826,7 @@ describe("dsh 0.3 / cordis 4.2 compatibility", () => {
     const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../package.json");
     const raw = await import("node:fs/promises").then((fs) => fs.readFile(pkgPath, "utf8"));
     const pkg = JSON.parse(raw) as { engines?: { dsh?: string }; peerDependencies?: Record<string, string> };
-    expect(pkg.engines?.dsh).toBe(">=0.2.1-rc.1 <0.4.0-0");
+    expect(pkg.engines?.dsh).toBe(">=0.2.1-rc.1 <0.5.0-0");
     expect(pkg.peerDependencies?.["@deepseek-ai/cordis"]).toBe("^4.0.0");
   });
 

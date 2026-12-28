@@ -35756,8 +35756,9 @@ function scopeOf(ctx) {
   if (cached2) return cached2.child;
   const state = {};
   ownerScopes.set(ctx, state);
+  const authenticationKey = authenticationServiceKey(ctx);
   try {
-    ctx.inject(["connection", "connection.authentication"], (child2) => {
+    ctx.inject(["connection", authenticationKey], (child2) => {
       state.child = child2;
       return () => {
         if (state.child === child2) state.child = void 0;
@@ -35767,6 +35768,17 @@ function scopeOf(ctx) {
     ownerScopes.delete(ctx);
   }
   return state.child;
+}
+function authenticationServiceKey(ctx) {
+  try {
+    if (ctx.get?.("connection:authentication") !== void 0) return "connection:authentication";
+  } catch {
+  }
+  try {
+    if (ctx.get?.("connection.authentication") !== void 0) return "connection.authentication";
+  } catch {
+  }
+  return "connection.authentication";
 }
 function pickConnection(candidate) {
   if (!candidate) return void 0;
